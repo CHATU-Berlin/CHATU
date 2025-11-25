@@ -1,0 +1,10 @@
+{
+  "rasa_port": 1230,
+  "action_port": 2340,
+  "status": -1,
+  "direct": 1,
+  "emoji": "🔲",
+  "boost": 0,
+  "gpu": 1
+}
+

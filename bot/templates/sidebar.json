@@ -1,0 +1,112 @@
+[
+  {
+    "recipient_id": "default",
+    "text": "🟨 SMALLTALK:"
+  },
+  {
+    "recipient_id": "default",
+    "text": "Guten Tag :)"
+  },
+  {
+    "recipient_id": "default",
+    "custom": {
+      "bot": "smalltalk",
+      "original": {
+        "text": "Guten Tag :)",
+        "buttons": []
+      },
+      "markdown": {
+        "text": "Guten Tag :)",
+        "buttons": []
+      },
+      "html": {
+        "text": "<p>Guten Tag :)</p>",
+        "buttons": []
+      },
+      "app": true,
+      "message_id": "4cL3t2QyykL/ZlC4i+r8a9Vf6bP0XkO3FCx1wHQ/gXSYmIg1PVxclxXYK6PkhyAT",
+      "sidebar": {
+        "header": "## 🧪 Full Markdown Demo\n\nAn overview of what Markdown can do:\n- Headings, lists, tables, and links\n- Images and formatting\n- Code blocks, math, checkboxes, footnotes",
+        "content": [
+          {
+            "img_url": "https://www.static.tu.berlin/fileadmin/www/_processed_/1/1/csm_TUBerlin-ImagebilderOktober2019-PhilippArnoldtPhotography-099_68a3aac319.jpg",
+            "url": "https://www.tu.berlin",
+            "card_description": "### 🔗 Links & Images\nYou can embed images and make them clickable:\n[![TU Berlin](https://www.static.tu.berlin/fileadmin/www/_processed_/1/1/csm_TUBerlin-ImagebilderOktober2019-PhilippArnoldtPhotography-099_68a3aac319.jpg)](https://www.tu.berlin)",
+            "table": {
+              "title": "Images & Links",
+              "id": "0",
+              "possibilities": 2,
+              "fun_fact": "You can combine links and images in one line of markdown!"
+            }
+          },
+          {
+            "img_url": "https://upload.wikimedia.org/wikipedia/commons/thumb/4/48/Markdown-mark.svg/1920px-Markdown-mark.svg.png",
+            "url": "https://commonmark.org/help/",
+            "card_description": "### 💬 Text & Formatting\nMarkdown supports:\n- **Bold** and _italic_\n- `inline code`\n- ~~strikethrough~~\n\n> This is a blockquote. Useful for highlighting info.\n\n### Lists\n- Bullet\n- Points\n  - Nested ones\n\n1. Numbered\n2. Lists\n3. Are easy",
+            "table": {
+              "title": "Text & Lists",
+              "id": "1",
+              "possibilities": 6,
+              "fun_fact": "You can nest bullets and numbers as deep as you want."
+            }
+          },
+          {
+            "img_url": "https://upload.wikimedia.org/wikipedia/commons/thumb/e/e0/Check_green_circle.svg/2048px-Check_green_circle.svg.png",
+            "url": "https://www.markdownguide.org/extended-syntax/#tables",
+            "card_description": "### 📊 Tables\n| Syntax      | Description | Test Text     |\n| ----------- | ----------- | ------------- |\n| Header      | Title       | Here's this   |\n| Paragraph   | Text        | And more      |\n\nTables support alignment too:\n| Left | Center | Right |\n| :--- | :----: | ----: |\n| A    |   B    |     C |",
+            "table": {
+              "title": "Tables",
+              "id": "2",
+              "possibilities": 10,
+              "fun_fact": "Tables are not in original Markdown, but most renderers support them!"
+            }
+          },
+          {
+            "img_url": "https://upload.wikimedia.org/wikipedia/commons/thumb/2/2e/Information_icon.svg/1024px-Information_icon.svg.png",
+            "url": "https://www.markdownguide.org/basic-syntax/#code",
+            "card_description": "### 💻 Code\nYou can show code like this:\n\n```python\nprint(\"Hello, Markdown!\")\ndef add(a, b):\n    return a + b\n```\n\nOr inline like `print(\"hi\")`.",
+            "table": {
+              "title": "Code Blocks",
+              "id": "3",
+              "possibilities": 3,
+              "fun_fact": "Syntax highlighting depends on the Markdown renderer."
+            }
+          },
+          {
+            "img_url": "https://upload.wikimedia.org/wikipedia/commons/thumb/9/92/Math_example.svg/1920px-Math_example.svg.png",
+            "url": "https://katex.org/docs/supported.html",
+            "card_description": "### 📐 Math Syntax (KaTeX/LaTeX)\nDisplay math:\n\n```latex\n\\int_0^1 x^2 \\, dx = \\frac{1}{3}\n```\n\nInline math: `E = mc^2`, rendered as $E = mc^2$ (if supported).",
+            "table": {
+              "title": "Math Syntax",
+              "id": "4",
+              "possibilities": 5,
+              "fun_fact": "Math in Markdown requires a renderer that supports LaTeX (e.g., KaTeX or MathJax)."
+            }
+          },
+          {
+            "img_url": "https://upload.wikimedia.org/wikipedia/commons/thumb/0/0e/Checklist_icon.svg/1024px-Checklist_icon.svg.png",
+            "url": "https://www.markdownguide.org/extended-syntax/#task-lists",
+            "card_description": "### ✅ Task Lists\nUse `- [ ]` for tasks:\n\n- [x] Learn Markdown\n- [x] Use task lists\n- [ ] Finish the project\n- [ ] Celebrate 🎉",
+            "table": {
+              "title": "Task Lists",
+              "id": "5",
+              "possibilities": 4,
+              "fun_fact": "GitHub-flavored Markdown supports interactive checkboxes in issues and PRs."
+            }
+          },
+          {
+            "img_url": "https://upload.wikimedia.org/wikipedia/commons/thumb/6/64/Icon-annotation.svg/2048px-Icon-annotation.svg.png",
+            "url": "https://www.markdownguide.org/extended-syntax/#footnotes",
+            "card_description": "### 🦶 Footnotes\nAdd extra info without clutter:\n\nMarkdown is great[^1].\n\n[^1]: Here's the footnote text.\n\nUse `[^1]` for the reference and add the definition anywhere.",
+            "table": {
+              "title": "Footnotes",
+              "id": "6",
+              "possibilities": 2,
+              "fun_fact": "Footnotes are not part of original Markdown, but widely supported in modern engines."
+            }
+          }
+        ]
+      }
+    }
+  }
+]

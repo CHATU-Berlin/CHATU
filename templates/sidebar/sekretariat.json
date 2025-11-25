@@ -1,0 +1,30 @@
+{
+  "deutsch": {
+    "header": "## Sekretariat Ergebnisse\nNachricht: <message>\nAnzahl der Ergebnisse: <result_count>",
+    "content": {
+      "url": "<link>",
+      "card_description": "### [<title>](<link>)\nVorschau:\n<preview>",
+      "table": {
+        "title": "<title>",
+        "link": "<link>",
+        "confidence": "<confidence>",
+        "rag_rank": "<rank>",
+        "rag_score": "<score>"
+      }
+    }
+  },
+  "english": {
+    "header": "## Sekretariat Results\nMessage: <message>\nResult Count: <result_count>",
+    "content": {
+      "url": "<link>",
+      "card_description": "### [<title>](<link>)\nPreview:\n<preview> [...]",
+      "table": {
+        "title": "<title>",
+        "link": "<link>",
+        "confidence": "<confidence>",
+        "rag_rank": "<rank>",
+        "rag_score": "<score>"
+      }
+    }
+  }
+}
