@@ -29,7 +29,9 @@ Point `--source` to the asset workspace. It supplies `config.json` and optional
 It also supplies the existing Rasa model archives under
 `bots/<service>/models/`, the configured MOSES database, and the AZ corpus.
 The [Data repository](https://github.com/CHATU-Berlin/Data) supplies versioned
-training inputs under `rasa-nlu/` and `generation/`.
+training inputs under `rasa-nlu/` and `generation/`. Locally generated AZ
+and MOSES NLU inputs are read from the asset workspace under
+`bots/az/data/nlu.yml` and `bots/mts/data/nlu/`.
 
 ```bash
 python3 CHATU/modular/stack.py prepare \

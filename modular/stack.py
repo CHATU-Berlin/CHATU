@@ -25,7 +25,7 @@ RASA_BASE = TEMPLATES / "rasa/base"
 
 sys.path.insert(0, str(CHATU))
 from chatu_lib.bot_sources import rasa_source, repository_config
-from chatu_lib.rasa_sources import render_training_inputs
+from chatu_lib.rasa_sources import copy_local_nlu, render_training_inputs
 from chatu_lib.service_ports import read_service_ports
 
 
@@ -202,6 +202,8 @@ def prepare(source, python):
             target = staging / "bots" / key
             link_bot_code(bot, target)
             render_training_inputs(CHATU, bot["rasa_dir"], target, key)
+            if not (data_repo / "rasa-nlu" / key).is_dir():
+                copy_local_nlu(source, key, target)
             shutil.copy2(RASA_BASE / "credentials.yml", target / "credentials.yml")
             old = bot["rasa_dir"] / "old"
             if old.is_dir():

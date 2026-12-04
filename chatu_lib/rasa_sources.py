@@ -79,4 +79,19 @@ def render_training_inputs(chatu, source, target, bot_id):
             rules = overlay({"version": shared_rules["version"]}, load_yaml(data / "rules.yml"))
             write_yaml(target / "data/rules.yml", rules)
     nlu = chatu.parent / "Data/rasa-nlu" / bot_id
-    shutil.copytree(nlu, target / "data", dirs_exist_ok=True)
+    if nlu.is_dir():
+        shutil.copytree(nlu, target / "data", dirs_exist_ok=True)
+
+
+def copy_local_nlu(asset_root, bot_id, target):
+    """Project locally generated NLU inputs for services without public seeds."""
+    data = asset_root / "bots" / bot_id / "data"
+    inputs = [data / name for name in ("nlu.yml", "nlu.yaml") if (data / name).is_file()]
+    inputs.extend(path for path in (data / "nlu").rglob("*")
+                  if path.is_file() and path.suffix in (".yml", ".yaml"))
+    if not inputs:
+        raise FileNotFoundError(f"No NLU inputs for {bot_id} under {data}")
+    for source in inputs:
+        destination = target / "data" / source.relative_to(data)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, destination)
