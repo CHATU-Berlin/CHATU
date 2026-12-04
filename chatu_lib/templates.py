@@ -20,7 +20,6 @@ Example config.json:
 
 import json
 import os
-from pathlib import Path
 from .config import Config
 
 templates_path = Config().get("templates_dir") + "rasa/"
@@ -49,9 +48,9 @@ def get_template(bot, file):
     :return: Merged template data.
     :rtype: dict
     """
-    # Support flattened filenames: domain.json, rules.json, nlu.json
-    fname = file if file.endswith(".json") else f"{file}.json"
-    return merge_json_files(bot, fname)
+    if not file.endswith("/"): 
+        file = file + "/"
+    return merge_json_files(bot, file)
 
 def merge_json_files(bot, file):
     """
@@ -64,41 +63,22 @@ def merge_json_files(bot, file):
     :return: Merged template data.
     :rtype: dict
     """
-    # Resolve paths
-    repo_root = Path(__file__).resolve().parents[2]
-    chatu_shared = Path(templates_path) / file  # chatu/templates/rasa/{file}
-    # For chatu bot, use chatu/bot/templates/rasa/{file}, else <bot>/templates/rasa/{file}
-    if bot == "chatu":
-        bot_specific = repo_root / "chatu" / "bot" / "templates" / "rasa" / file
-    else:
-        bot_specific = repo_root / bot / "templates" / "rasa" / file
+    # Load shared.json
+    with open(templates_path + file + "shared.json", 'r', encoding='utf-8-sig') as shared_fp:
+        shared_data = json.load(shared_fp)
 
-    # Backward compatibility: support old layout chatu/templates/rasa/<type>/{bot}.json and shared.json
-    legacy_dir = Path(templates_path) / (file.replace('.json',''))
-    legacy_shared = legacy_dir / "shared.json"
-    legacy_bot = legacy_dir / f"{bot}.json"
-
-    # Load shared first
-    if chatu_shared.exists():
-        with open(chatu_shared, 'r', encoding='utf-8-sig') as fp:
-            shared_data = json.load(fp)
-    elif legacy_shared.exists():
-        with open(legacy_shared, 'r', encoding='utf-8-sig') as fp:
-            shared_data = json.load(fp)
-    else:
-        shared_data = {}
-
-    # Overlay with bot-specific if present
-    if bot_specific.exists():
-        with open(bot_specific, 'r', encoding='utf-8-sig') as fp:
-            additional_data = json.load(fp)
-        return merge_dicts(shared_data, additional_data)
-    elif legacy_bot.exists():
-        with open(legacy_bot, 'r', encoding='utf-8-sig') as fp:
-            additional_data = json.load(fp)
-        return merge_dicts(shared_data, additional_data)
-    else:
+    # Check if additional file exists
+    if not os.path.exists(templates_path + file + bot + ".json"):
         return shared_data
+
+    # Load additional JSON file
+    with open(templates_path + file + bot + ".json", 'r', encoding='utf-8-sig') as additional_fp:
+        additional_data = json.load(additional_fp)
+
+    # Merge dictionaries
+    merged_data = merge_dicts(shared_data, additional_data)
+
+    return merged_data
 
 def merge_dicts(dict1, dict2):
     """
@@ -122,42 +102,4 @@ def merge_dicts(dict1, dict2):
         else:
             dict1[key] = value
     return dict1
-
-def get_responses_path(bot: str) -> Path:
-    """
-    Resolve responses.csv path for a bot.
-    For chatu bot: chatu/bot/templates/responses.csv, fallback to chatu/templates/responses.csv
-    For other bots: <bot>/templates/responses.csv, fallback to chatu/templates/responses.csv
-    """
-    repo_root = Path(__file__).resolve().parents[2]
-    if bot == "chatu":
-        bot_path = repo_root / "chatu" / "bot" / "templates" / "responses.csv"
-        if bot_path.exists():
-            return bot_path
-    else:
-        bot_path = repo_root / bot / "templates" / "responses.csv"
-        if bot_path.exists():
-            return bot_path
-    # Fallback to shared
-    shared_path = repo_root / "chatu" / "templates" / "responses.csv"
-    return shared_path
-
-def get_sidebar_path(bot: str) -> Path:
-    """
-    Resolve sidebar.json path for a bot.
-    For chatu bot: chatu/bot/templates/sidebar.json, fallback to chatu/templates/sidebar.json
-    For other bots: <bot>/templates/sidebar.json, fallback to chatu/templates/sidebar.json
-    """
-    repo_root = Path(__file__).resolve().parents[2]
-    if bot == "chatu":
-        bot_path = repo_root / "chatu" / "bot" / "templates" / "sidebar.json"
-        if bot_path.exists():
-            return bot_path
-    else:
-        bot_path = repo_root / bot / "templates" / "sidebar.json"
-        if bot_path.exists():
-            return bot_path
-    # Fallback to shared
-    shared_path = repo_root / "chatu" / "templates" / "sidebar.json"
-    return shared_path
 

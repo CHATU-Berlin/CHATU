@@ -1,34 +1,13 @@
 import logging
+import json
 from datetime import datetime
 import os
 from pathlib import Path
 import pandas as pd
 from .encryptor import MessageIDEncryptor
 from .config import Config
-
-
-def _append_to_csv(file_path, row, expected_columns):
-    """Handles appending to a CSV file while ensuring column consistency."""
-    if os.path.exists(file_path):
-        # if the header is correct, just append to the csv
-        with open(file_path, 'r') as f:
-            existing_header = f.readline().strip().split(',')
-        if existing_header == expected_columns:
-            row[expected_columns].to_csv(file_path, mode='a', header=not os.path.exists(file_path), index=False)
-            return
-
-        # otherwise load file
-        existing_df = pd.read_csv(file_path)
-        # Ensure all expected columns exist
-        for col in expected_columns:
-            if col not in existing_df.columns:
-                existing_df[col] = None  # Add missing columns
-        updated_df = pd.concat([existing_df, row], ignore_index=True)
-    else:
-        updated_df = row
-
-    updated_df = updated_df[expected_columns] # Maintain correct column order
-    updated_df.to_csv(file_path, index=False)
+from .log_db import LogDatabase, timestamp_to_date
+import re
 
 
 class Logger:
@@ -44,15 +23,21 @@ class Logger:
         self.debug_mode, self.experiment_mode, self.participant_id = self.check_debug_experiment_mode()
         self.log_parent_dir = self.get_log_parent_dir()
         self.log_dir = self.get_log_dir()
-        self.dialog_log_file = self.get_log_file()
         self.system_log_file = self.get_log_file(log_type="system")
         self.sys_logging = self.create_system_logger()
         self.update_system_log_file()
 
-        self.expected_columns = [
-            "timestamp", "device", "bot", "language", "feedback", "feedback_type", "text", "buttons",
-            "intent", "confidence", "bot_intent", "bot_confidence", "debug"
-        ]
+        self._db = None
+        self._db_dir = None
+
+    @property
+    def db(self):
+        """Open the shared experiment database or the regular dialog database."""
+        db_dir = self.experiment_dir if self.experiment_mode else self.log_parent_dir
+        if self._db is None or self._db_dir != db_dir:
+            self._db = LogDatabase(db_dir, experiment=self.experiment_mode)
+            self._db_dir = db_dir
+        return self._db
 
     def get_log_file(self, timestamp=None, log_type=None):
         """type (str) should be 'system' or 'dialog'"""
@@ -70,15 +55,17 @@ class Logger:
         return log_dir
 
     def get_log_parent_dir(self):
-        """Sets the logging path for the bot. Necessary for experiments"""
-        self.log_parent_dir = self.config.get("logging_dir") if not self.experiment_mode else os.path.join(
-            self.config.get("experiment_logging_dir"), self.config.get("experiment_password"))
+        """Choose the directory for text logs and participant-level exports."""
+        log_parent_dir = self.config.get("logging_dir")
         if self.experiment_mode:
-            participant_id_folder = self.participant_id if self.participant_id is not None and len(
-                self.participant_id) > 0 else self.config.get("unknown_participant_ID_folder")
-            self.log_parent_dir = os.path.join(self.log_parent_dir, participant_id_folder)
-        os.makedirs(self.log_parent_dir, exist_ok=True)
-        return self.log_parent_dir
+            self.experiment_dir = os.path.join(
+                self.config.get("experiment_logging_dir"), self.config.get("experiment_password"))
+            if (not self.participant_id or self.participant_id in (".", "..")
+                    or any(char in self.participant_id for char in "/\\\0")):
+                self.participant_id = self.config.get("unknown_participant_ID_folder")
+            log_parent_dir = os.path.join(self.experiment_dir, self.participant_id)
+        os.makedirs(log_parent_dir, exist_ok=True)
+        return log_parent_dir
 
     def check_debug_experiment_mode(self):
         if self.msg_args is None: return False, False, None
@@ -93,7 +80,10 @@ class Logger:
 
     def create_system_logger(self):
         """Returns a separate logger for each user, but with the bot name as the printed name."""
-        self.sys_logging = logging.getLogger(f"{self.bot_name}_User_{self.user_id}")
+        logger_name = f"{self.bot_name}_User_{self.user_id}"
+        if self.experiment_mode:
+            logger_name += f"_Experiment_{self.participant_id}"
+        self.sys_logging = logging.getLogger(logger_name)
         self.sys_logging.setLevel(logging.DEBUG)
         self.sys_logging.propagate = False
 
@@ -149,17 +139,17 @@ class Logger:
             feedback_type (str): How was the feedback received ("written" or "thumbs").
         """
         new_row = self.update_message_values(message_id, {"feedback": feedback, "feedback_type": feedback_type})
-
-        # append message to rated_logs file
-        self.append_to_global_log_file(f"logs_rated_{feedback}", new_row)
+        if new_row is None or new_row.empty or "timestamp" not in new_row.columns:
+            logging.warning("Feedback update skipped: unresolved message row.")
+            return
 
     def update_message_values(self, message_id: str, values: dict):
         """
-        Decrypts message_id, finds the correct log file, and updates the column.
+        Decrypts message_id, finds the message in SQLite, and updates the columns.
 
         Args:
             message_id (str): The encrypted message ID.
-            values (str): The values to insert.
+            values (dict): The values to update.
         Returns:
             row: the changed df row
         """
@@ -173,29 +163,16 @@ class Logger:
             logging.warning(f"Decryption failed: {e}")
             return None
 
-        file_path = self.get_log_file(timestamp)
-        if not os.path.exists(file_path):
-            logging.info(f"Log file not found: {file_path}")
-            return None
-
         try:
-            df = pd.read_csv(file_path)
-
-            if "timestamp" not in df.columns or df[df["timestamp"] == timestamp].empty:
-                logging.warning("No matching entry found for the timestamp.")
-                return None
-
-            for value in values:
-                if value not in df.columns: df[value] = None
-                df[value] = df[value].astype(type(values[value]))  # Ensure correct dtype
-                df.loc[df["timestamp"] == timestamp, value] = values[value]
-            df.to_csv(file_path, index=False)
-            logging.info(f"Values successfully updated in {file_path} {timestamp}")
-
-            return pd.DataFrame(df.loc[df["timestamp"] == timestamp])
+            row = self.db.update_message(sender_id, timestamp, values, participant_id=self.participant_id)
+            if row is None:
+                logging.warning("No matching DB entry found for the timestamp.")
+            else:
+                logging.info(f"Values successfully updated in {self.db.db_path} {timestamp}")
+                return pd.DataFrame([row])
         except Exception as e:
-            logging.warning(f"Error processing {file_path}: {e}")
-            return None
+            self.error(f"Error updating dialog log in {self.log_parent_dir}: {e}")
+        return None
 
     def msg_log(self, text, bot=None, ts=None, buttons=None):
         if self.msg_args is None: return None
@@ -203,33 +180,30 @@ class Logger:
         if buttons is not None and len(buttons) == 0: buttons = None
         if ts is None: ts = datetime.now().timestamp()
 
-        # Create log row
-        log_row = pd.DataFrame(
-            # TODO: as json
-            [[ts, "", bot, self.msg_args.language, "", "", text.replace("\n", "\\n"), buttons,
-              self.msg_args.intent, self.msg_args.confidence, self.msg_args.forwarded_intent,
-              self.msg_args.forwarded_confidence, self.debug_mode]],
-            columns=self.expected_columns
-        )
-
-        # Append to user-specific log
-        _append_to_csv(self.dialog_log_file, log_row, self.expected_columns)
-
-        # Append to global logs
-        self.append_to_global_log_file("logs", log_row)
+        try:
+            self.db.insert_message({
+                "user_id": str(self.user_id),
+                "participant_id": self.participant_id,
+                "timestamp": ts,
+                "date": timestamp_to_date(ts),
+                "device": "",
+                "bot": bot,
+                "language": self.msg_args.language,
+                "feedback": "",
+                "feedback_type": "",
+                "text": text.replace("\r", "\n").replace("\n", "\\n"),
+                "buttons": buttons,
+                "intent": self.msg_args.intent,
+                "confidence": self.msg_args.confidence,
+                "bot_intent": self.msg_args.forwarded_intent,
+                "bot_confidence": self.msg_args.forwarded_confidence,
+                "debug": self.debug_mode,
+            })
+        except Exception as e:
+            self.error(f"DB dialog log write failed: {e}")
+            return None
 
         return self.get_message_id(ts)
-
-    def append_to_global_log_file(self, file_name, row):
-
-        date = datetime.fromtimestamp(row["timestamp"].to_list()[0]).strftime("%Y-%m-%d")
-
-        logs_file_path = os.path.join(self.log_parent_dir, f"{file_name}.csv")
-        expected_columns = ["date", "id"] + self.expected_columns #list(row.columns)
-        row["date"] = date
-        row["id"] = self.user_id
-        # ensure header consistency without always loading full file
-        _append_to_csv(logs_file_path, row, expected_columns)
 
     def get_message_id(self, ts):
         logging.info(f"Encrypt message: {self.user_id} - {ts}")
@@ -241,33 +215,11 @@ class Logger:
         Returns:
             list: A list of the latest message_id
         """
-        latest_file = None
-
-        # Walk through the year/month/day structure to find the latest log file
-        for year in sorted(os.listdir(self.log_parent_dir), reverse=True):
-            year_path = os.path.join(self.log_parent_dir, year)
-            if not os.path.isdir(year_path): continue
-
-            for month in sorted(os.listdir(year_path), reverse=True):
-                month_path = os.path.join(year_path, month)
-                if not os.path.isdir(month_path): continue
-
-                for day in sorted(os.listdir(month_path), reverse=True):
-                    day_path = os.path.join(month_path, day)
-                    if not os.path.isdir(day_path): continue
-
-                    file_path = os.path.join(day_path, f"{self.user_id}.csv")
-                    if os.path.exists(file_path):
-                        latest_file = file_path  # Found the latest sender's log file
-                        break  # Stop searching deeper
-
-                if latest_file: break
-            if latest_file: break
-        if not latest_file: return []  # No log found for this sender
-
-        # Read the CSV and get the latest message_id
         try:
-            df = pd.read_csv(latest_file, index_col=False)[:-1]
+            df = self.db.get_latest_day_rows(self.user_id, participant_id=self.participant_id)
+            if df.empty: return []  # No log found for this sender
+
+            df = df[:-1]  # exclude the latest row (the feedback message itself)
             # Find the index of the last occurrence of "bot" or "user"
             last_bot_user_index = df[df["bot"] == "user"].index.max()
 
@@ -280,7 +232,7 @@ class Logger:
             else:
                 return []
         except Exception as e:
-            logging.warning(f"Error reading {latest_file}: {e}")
+            self.error(f"Error reading latest messages in {self.log_parent_dir}: {e}")
 
         return []  # Return None if no valid message_id is found
 
@@ -301,50 +253,42 @@ class Logger:
         if value in dict is list it represents another OR
         None means all values that are not empty, an empty string means all values that are empty
         """
-        file_path = os.path.join(self.log_parent_dir, f"{file_name}.csv")
-        if os.path.exists(file_path) and not regenerate:
-            return pd.read_csv(file_path)
-        logs = []
-        for year in os.listdir(os.path.join(self.log_parent_dir, "logging")):
-            if year.startswith("."): continue
-            for month in os.listdir(os.path.join(self.log_parent_dir, "logging", year)):
-                if month.startswith("."): continue
-                for day in os.listdir(os.path.join(self.log_parent_dir, "logging", year, month)):
-                    if day.startswith("."): continue
-                    for user_id in os.listdir(os.path.join(self.log_parent_dir, "logging", year, month, day)):
-                        if not user_id.endswith(".csv"): continue
-                        try:
-                            user_logs = pd.read_csv(os.path.join(self.log_parent_dir, "logging", year, month, day, user_id))
-                            if type(conditions) is list and type(conditions[0]) is dict:
-                                filtered_logs = pd.DataFrame()
-                                for condition in conditions:  # each condition is a dict (AND group)
-                                    temp_logs = user_logs
-                                    for key, value in condition.items():
-                                        if isinstance(value, list):  # OR within a field
-                                            temp_logs = temp_logs[temp_logs[key].isin(value)]
-                                        elif value is None:  # not empty
-                                            temp_logs = temp_logs[temp_logs[key].notna() & (user_logs[key] != "")]
-                                        elif value == "":  # empty string
-                                            temp_logs = temp_logs[user_logs[key] == ""]
-                                        else:
-                                            temp_logs = temp_logs[temp_logs[key] == value]
-                                    filtered_logs = pd.concat([filtered_logs, temp_logs])
-                                user_logs = filtered_logs
-                            logs.append(user_logs)
-                        except Exception as e:
-                            self.warning(f'retrieve_logs {os.path.join(self.log_parent_dir, "logging", year, month, day, user_id)}: {e}')
-                            pass
-        logs_overview = pd.concat(logs).sort_values(by=["timestamp"])
-        logs_overview.to_csv(os.path.join(self.log_parent_dir, "logs.csv"))
+        predicate, params = self._conditions_to_sql(conditions)
+        if self.experiment_mode:
+            predicate = f"participant_id = ? AND ({predicate})" if predicate else "participant_id = ?"
+            params.insert(0, self.participant_id)
+        where_sql = f" WHERE {predicate}" if predicate else ""
+        logs_overview = self.db.query_df(
+            f"SELECT *, user_id AS id FROM dialog_logs{where_sql} ORDER BY timestamp", params)
         return logs_overview
 
-def retrieve_all_logs(log_path, regenerate=False, feedback=False):
-    logger = Logger()
-    logger.log_parent_dir = log_path
-    logger.retrieve_all_logs(regenerate=regenerate)
-    if feedback:
-        logger.retrieve_feedback_logs("good", regenerate=regenerate)
-        logger.retrieve_feedback_logs("bad", regenerate=regenerate)
+    @staticmethod
+    def _conditions_to_sql(conditions):
+        """Translates the retrieve_all_logs condition format into an SQL WHERE clause."""
+        if not (type(conditions) is list and len(conditions) > 0 and type(conditions[0]) is dict):
+            return "", []
+        or_clauses, params = [], []
+        for condition in conditions:  # each condition is a dict (AND group)
+            and_clauses = []
+            for key, value in condition.items():
+                if not re.fullmatch(r"[A-Za-z_]+", key):
+                    raise ValueError(f"Invalid condition column: {key}")
+                if isinstance(value, list):  # OR within a field
+                    and_clauses.append(f"{key} IN ({', '.join('?' for _ in value)})")
+                    params.extend(value)
+                elif value is None:  # not empty
+                    and_clauses.append(f"({key} IS NOT NULL AND {key} != '')")
+                elif value == "":  # empty string (stored as NULL in the db)
+                    and_clauses.append(f"({key} IS NULL OR {key} = '')")
+                else:
+                    and_clauses.append(f"{key} = ?")
+                    params.append(value)
+            if and_clauses:
+                or_clauses.append("(" + " AND ".join(and_clauses) + ")")
+        if not or_clauses:
+            return "", []
+        return " OR ".join(or_clauses), params
+
 
 class TerminalFormatter(logging.Formatter):
     COLOR_MAP = {

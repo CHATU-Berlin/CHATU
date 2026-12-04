@@ -1,0 +1,7 @@
+status,direct,bot,rasa,action,rasa-x,emoji,boost,gpu,repository,route_first,remember_bot,daily_scrape,weekly_order,weekly_log,managed_by,model
+0,1,chatu,1230,2340.0,,🔲,0.0,1,CHATU,0,0,0,2,retrain_python_master.log,,20261129-022028-resonnt-cycle.tar.gz
+0,1,sekretariat,1231,2341.0,,🟥,0.0,1,Sekretariat,0,1,1,1,retrain_python_sekretariat.log,,20261129-015347-deafening-tent.tar.gz
+0,0,az,1233,,,⬜️,0.0,1,Sekretariat,0,1,0,,,sekretariat,nlu-20261129-023626-absolute-arrangement.tar.gz
+0,1,mentor,1234,,,🟩,0.0,0,Mentor,0,1,0,,,,20250423-052403-wide-neck.tar.gz
+0,1,smalltalk,1235,2345.0,,🟨,0.0,0,Smalltalk,1,0,0,,,,20250423-052443-complicated-resource.tar.gz
+0,1,mts,1237,2347.0,,🟪,-0.95,1,Moses,0,1,0,,,,20260623-120714-hidden-pace.tar.gz

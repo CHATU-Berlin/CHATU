@@ -1,229 +1,172 @@
+"""Default lifecycle shared by the composed Chatu bots."""
+
+import importlib
+import importlib.util
+import json
 import logging
 import os
-import subprocess
 from pathlib import Path
-from typing import Optional
-
-import pandas as pd
-import requests
+import subprocess
+import sys
 
 from .config import Config
+from .service_ports import read_service_ports
+
+
+def load_bot_manager(bot_name, workspace=None, services=None):
+    workspace = Path(workspace or Path.cwd()).resolve()
+    if services is None:
+        config = Config(workspace / "config.json", workspace / "config_local.json")
+        services = read_service_ports(workspace / config.get("ports_file", "ports.csv"))
+    if bot_name not in services:
+        raise ValueError(f"No ports.csv entry for {bot_name}")
+    bot_name = services[bot_name].get("managed_by") or bot_name
+    if bot_name not in services or services[bot_name].get("managed_by"):
+        raise ValueError(f"Invalid lifecycle owner in ports.csv: {bot_name}")
+    module = f"bots.{bot_name}.manager"
+    manager = importlib.import_module(module).BotManager if importlib.util.find_spec(module) else ManagerBase
+    if not issubclass(manager, ManagerBase):
+        raise TypeError(f"bots.{bot_name}.manager.BotManager must inherit ManagerBase")
+    return manager(bot_name, workspace, services)
 
 
 class ManagerBase:
+    training_mode = "dialogue"
 
-    def __init__(self, bot_name: str):
+    def __init__(self, bot_name, workspace, services):
         self.bot_name = bot_name
-        self.logger = logging.getLogger(f"Manager:{bot_name}")
-        if not self.logger.handlers:
-            logging.basicConfig(format='%(asctime)s;%(levelname)s - %(message)s', level=logging.INFO,
-                                datefmt='%Y-%m-%d %H:%M:%S')
-        self.config = Config(bot_name=self.bot_name)
+        self.workspace = workspace
+        self.services = services
+        self.config = Config(workspace / "config.json", workspace / "config_local.json")
+        self.logger = logging.getLogger(bot_name)
 
-    # Default implementations; override in per-bot managers as needed
-    def initial_setup(self) -> None:
-        from .rasa_builder import RasaBuilder
-        from pathlib import Path
-        repo_root = Path(__file__).resolve().parents[2]  # chatu/chatu_lib/manager_base.py -> repo root
-        builder = RasaBuilder(repo_root=repo_root, bot_name=self.bot_name)
-        builder.build(bot_name=self.bot_name)
+    def _bot_dir(self, bot_name=None):
+        return self.workspace / self.config.get("bots_dir", "bots") / (bot_name or self.bot_name)
 
-    def scrape(self) -> None:
-        # Intentionally a no-op in the generic base. Override per bot.
-        self.logger.info("No default scrape implemented. Override in your bot manager if needed.")
+    def _python(self):
+        settings = self.workspace / "local-settings.json"
+        return json.loads(settings.read_text())["python"] if settings.is_file() else sys.executable
 
-    def generate(self) -> None:
-        # Intentionally a no-op in the generic base. Override per bot.
-        self.logger.info("No default generate implemented. Override in your bot manager if needed.")
+    def _launch(self, command):
+        stack = Path(__file__).resolve().parents[1] / "modular/stack.py"
+        subprocess.run([self._python(), str(stack), command, self.bot_name], cwd=self.workspace, check=True)
 
-    def train(self) -> None:
+    def initial_setup(self):
+        self._launch("start")
+
+    def scrape(self):
+        pass
+
+    def generate(self):
+        from .rasa_sources import render_training_inputs, service_source
+
+        chatu = Path(__file__).resolve().parents[1]
+        source = service_source(chatu, self.services, self.bot_name)
+        render_training_inputs(chatu, source, self._bot_dir(), self.bot_name)
+
+    def pre_train(self):
+        pass
+
+    def post_train(self):
+        pass
+
+    def train(self):
         self.pre_train()
-        bot_dir = self._bot_dir()
-        conda_env = self.config.get("conda_rasa_env_name")
-        conda_path = self.config.get("conda_path")
-        self.logger.info(f"Training {self.bot_name} in {bot_dir}")
-        subprocess.run(
-            f'''
-            . {conda_path}
-            conda activate {conda_env}
-            cd "{bot_dir}"
-            echo $CONDA_PREFIX
-            CUDA_VISIBLE_DEVICES=0 TF_FORCE_GPU_ALLOW_GROWTH=true python -m rasa train --force
-            ''',
-            shell=True,
-            check=True,
-            executable='/bin/bash'
-        )
+        self.train_model(self.bot_name, self.training_mode)
         self.post_train()
 
-    def restart(self) -> None:
-        self.pre_restart()
-        row = self.get_ports_row()
-        gpu_flag = row.get("gpu")
-        cuda_command = 'CUDA_VISIBLE_DEVICES=1' if (gpu_flag is not None and str(gpu_flag).isdigit() and int(
-            gpu_flag) > 0) else 'CUDA_VISIBLE_DEVICES=""'
-        rasa_port = self.get_rasa_port()
-        self.logger.info(f"Restarting {self.bot_name} on port {rasa_port}")
-        subprocess.run(
-            f'''
-            tmux send-keys -t {self.bot_name}:"rasa" C-c C-c
-            tmux send-keys -t {self.bot_name}:"rasa" 'sleep 5' Enter
-            tmux send-keys -t {self.bot_name}:"rasa" "{cuda_command} TF_FORCE_GPU_ALLOW_GROWTH=true python -m rasa run -p {rasa_port} --enable-api --cors='*'" Enter
-            ''',
-            shell=True,
-            check=True,
-            executable='/bin/bash'
+    def train_model(self, bot_name, mode, output_dir=None):
+        from .commands import _cuda_visible_devices_for_bot
+        from .rasa_sources import service_source, training_config, write_yaml
+
+        directory = self._bot_dir(bot_name)
+        chatu = Path(__file__).resolve().parents[1]
+        source = service_source(chatu, self.services, bot_name)
+        write_yaml(directory / "config.yml", training_config(chatu / "templates/rasa/base", source))
+        command = [self._python(), "-m", "rasa", "train"]
+        if mode == "nlu":
+            command.extend(("nlu", "--nlu", str(directory / "data")))
+        else:
+            command.extend(("--domain", str(directory / "domain.yml"), "--data", str(directory / "data"), "--force"))
+        command.extend(("--config", str(directory / "config.yml"), "--out", str(output_dir or directory / "models")))
+        env = os.environ.copy()
+        env.update(
+            CUDA_VISIBLE_DEVICES=_cuda_visible_devices_for_bot(self.services, bot_name, preferred_gpu_index=0),
+            TF_FORCE_GPU_ALLOW_GROWTH="true",
         )
+        self.logger.info("Start Train %s", bot_name.title())
+        subprocess.run(command, cwd=self.workspace, env=env, check=True)
+        self.logger.info("Train %s Done!", bot_name.title())
+
+    def health_check(self, delete_and_restart=False):
+        from .commands import server_health_check
+
+        server_health_check(self.bot_name, delete_and_restart=delete_and_restart, manager=self)
+        for bot_name, row in self.services.items():
+            if row.get("managed_by") == self.bot_name:
+                server_health_check(bot_name)
+
+    def pre_restart(self):
+        pass
+
+    def post_restart(self):
+        pass
+
+    def restart(self):
+        self.pre_restart()
+        self._launch("restart")
         self.post_restart()
 
-    def check(self, server: str = "rasa") -> bool:
-        self.logger.info(f"Checking {self.bot_name} {server} server")
+    def check(self, server="rasa"):
+        from .commands import check
+
         if server == "all":
-            rasa_ok = self.check("rasa")
-            action_ok = self.check("action")
-            return bool(rasa_ok and action_ok)
-        if server == "rasa":
-            url = f"{self.get_bot_url('rasa')}/model/parse"
-            data = {"text": "test"}
-            try:
-                r = requests.post(url, json=data, headers={'content-type': 'application/json'}).json()
-                ok = ("intent" in r) and bool(r["intent"])  # minimal validation
-                self.logger.info(f"rasa response ok={ok}")
-                return ok
-            except Exception as e:
-                self.logger.info(f"rasa server check failed: {e}")
-                return False
-        elif server == "action":
-            action_port = self.get_action_port()
-            if action_port is None:
-                self.logger.info("No action server configured.")
-                return True
-            try:
-                r = requests.get(f"http://localhost:{int(action_port)}/health").json()
-                ok = ("status" in r and r["status"] == "ok")
-                self.logger.info(f"action response ok={ok}")
-                return ok
-            except Exception as e:
-                self.logger.info(f"action server check failed: {e}")
-                return False
-        else:
-            return False
+            rasa = self.check("rasa")
+            return self.check("action") and rasa
+        return check(self.bot_name, server, ports=self.get_ports_row())
 
-    # Hooks (no-op by default)
-    def pre_train(self) -> None:
+    def find(self):
         pass
 
-    def post_train(self) -> None:
-        pass
+    def get_ports_row(self):
+        return self.services[self.bot_name]
 
-    def pre_restart(self) -> None:
-        pass
+    def get_rasa_port(self):
+        return self.get_ports_row()["rasa_port"]
 
-    def post_restart(self) -> None:
-        pass
+    def get_action_port(self):
+        return self.get_ports_row()["action_port"]
 
-    # Helpers
-    def _bot_dir(self) -> Path:
-        # Bots are at repo root (siblings of chatu/), not in a bots/ subdirectory
-        here = Path.cwd()
-
-        # If we're in chatu/, check parent directory for bots
-        if here.name == "chatu":
-            repo_root = here.parent
-            candidate = repo_root / self.bot_name
-            if candidate.exists():
-                return candidate
-
-        # Check current directory
-        candidate = here / self.bot_name
-        if candidate.exists():
-            return candidate
-
-        # Check parent directory (if we're in chatu/ or some subdirectory)
-        candidate = here.parent / self.bot_name
-        if candidate.exists():
-            return candidate
-
-        # Last resort: assume bot is at repo root (sibling of chatu/)
-        # If we're in chatu/, parent is repo root
-        if here.name == "chatu":
-            return here.parent / self.bot_name
-        # Otherwise, assume current directory is repo root
-        return here / self.bot_name
-
-    def get_ports_row(self) -> dict:
-        # Build a row-like dict from per-bot config (backward compatibility)
-        return {
-            "rasa": self.config.get("rasa_port"),
-            "action": self.config.get("action_port"),
-            "status": self.config.get("status"),
-            "direct": self.config.get("direct"),
-            "emoji": self.config.get("emoji"),
-            "boost": self.config.get("boost"),
-            "gpu": self.config.get("gpu"),
-        }
-
-    def get_rasa_port(self) -> int:
-        port = self.config.get("rasa_port")
-        if port is not None:
-            try:
-                return int(port)
-            except Exception:
-                pass
-        row = self.get_ports_row()
-        rasa = row.get("rasa")
-        if rasa is None:
-            raise ValueError(f"Missing rasa_port in config for {self.bot_name}")
-        return int(rasa)
-
-    def get_action_port(self) -> Optional[int]:
-        port = self.config.get("action_port")
-        if port is not None:
-            try:
-                return int(port)
-            except Exception:
-                pass
-        row = self.get_ports_row()
-        action = row.get("action")
-        if action is None or (isinstance(action, float) and pd.isna(action)):
-            return None
-        return int(action)
-
-    def get_bot_url(self, server: str = "rasa") -> str:
-        if server == "action":
-            port = self.get_action_port()
-        else:
-            port = self.get_rasa_port()
+    def get_bot_url(self, server="rasa"):
+        port = self.get_action_port() if server == "action" else self.get_rasa_port()
         if port is None:
-            raise ValueError(f"No port configured for {self.bot_name} {server} server")
-        return f"http://localhost:{port}"
+            raise ValueError(f"No {server} port configured for {self.bot_name}")
+        return f"http://127.0.0.1:{port}"
 
-    def get_tmux_session_names(self) -> tuple[str, str]:
-        # Returns (session_name, rasa_pane_name)
-        return (self.bot_name, "rasa")
+    def get_tmux_session_names(self):
+        return self.bot_name, "rasa"
 
-    def dispatch(
-            self,
-            *,
-            initial_setup: bool = False,
-            scrape: bool = False,
-            generate: bool = False,
-            train: bool = False,
-            restart: bool = False,
-            check: bool = False,
-            check_server: Optional[str] = None,
-    ) -> None:
+    def dispatch(self, *, initial_setup=False, scrape=False, generate=False, train=False,
+                 restart=False, check=False, check_server=None, find=False):
         if initial_setup:
             self.initial_setup()
         if scrape:
+            self.logger.info("Start Scraper %s", self.bot_name.title())
             self.scrape()
+            self.logger.info("Scraper %s Done!", self.bot_name.title())
         if generate:
+            self.logger.info("Start Generate %s", self.bot_name.title())
+            (self._bot_dir() / "data").mkdir(parents=True, exist_ok=True)
             self.generate()
+            self.logger.info("Generate %s Done!", self.bot_name.title())
         if train:
             self.train()
         if restart:
             self.restart()
         if check:
-            self.check(server=check_server or "rasa")
-
-
+            if check_server:
+                self.check(check_server)
+            else:
+                self.health_check(delete_and_restart=train and restart)
+        if find:
+            self.find()

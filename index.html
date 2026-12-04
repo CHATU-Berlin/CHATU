@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Title</title>
+</head>
+<body>
+<link href='https://fonts.googleapis.com/css?family=Bungee' rel='stylesheet'>
+<style>
+    .rw-conversation-container .rw-header {
+        background-color: white;
+        color: #c50e1f;
+        box-shadow: 0 1px 1.5px -1px rgba(0,0,0,.048), 0 2.5px 3.7px -1px rgba(0,0,0,.069), 0 5px 7px -1px rgba(0,0,0,.085), 0 9.7px 12.5px -1px rgba(0,0,0,.101), 0 19.7px 23.4px -1px rgba(0,0,0,.122), 0 54px 56px -1px rgba(0,0,0,.17);
+        z-index: 1;
+    }
+    .rw-conversation-container .rw-header h4 {
+        font-family: Bungee;
+        font-size: 30px;
+    }
+    .rw-conversation-container .rw-header.rw-with-subtitle span {
+        color: #910b19;
+        line-height: 16px;
+    }
+    .rw-conversation-container .rw-messages-container, .rw-launcher {
+        background-color: #c50e1f;
+    }
+    .rw-conversation-container .rw-send .rw-send-icon-ready {
+        fill: #22428c;
+    }
+    .rw-conversation-container .rw-messages-container {
+        box-shadow: 0 -10px 15px -6px rgba(0,0,0,.17) inset;
+    }
+     .rw-conversation-container .rw-messages-container .rw-message .rw-client {
+         background-color: #22428c;
+         color: white;
+    }
+    .rw-conversation-container .rw-messages-container .rw-message .rw-response {
+        background-color: white;
+        color: #910b19;
+    }
+    .rw-message .rw-response p {
+        line-height: 20px;
+    }
+    .rw-conversation-container .rw-reply:hover {
+        background-color: #22428c;
+        border-color: #22428c;
+        color: white;
+        top: inherit;
+    }
+    .rw-conversation-container .rw-reply {
+        background-color: white;
+        border-color: white;
+        color: #910b19;
+    }
+    a:any-link {
+        color: #22428c;
+    }
+</style>
+<script>!(function () {
+  let e = document.createElement("script"),
+    t = document.head || document.getElementsByTagName("head")[0];
+  (e.src =
+    "https://cdn.jsdelivr.net/npm/rasa-webchat/lib/index.js"),
+    (e.async = !0),
+    (e.onload = () => {
+      window.WebChat.default(
+        {
+            initPayload: "/start",
+            customData: { language: "de" },
+            socketUrl: "http://localhost:1230",
+            title: "Chatu",
+            subtitle: "Chatbot der TU Berlin",
+            //title: "Chatu - Bot der TU Berlin",
+            subtitle: "Was ist deine Frage?"
+            // add other props here
+        },
+        null
+      );
+    })
+    t.insertBefore(e, t.firstChild);
+})();
+    localStorage.clear()
+</script>
+</body>
+</html>

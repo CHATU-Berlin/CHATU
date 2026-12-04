@@ -1,3 +1,0 @@
-action_endpoint:
-  url: http://localhost:2340/webhook
-  timeout: 600

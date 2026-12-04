@@ -1,72 +1,63 @@
-# main.py
+"""Dispatch bot lifecycle operations using the composed ports.csv registry."""
+
 import argparse
 import logging
-import importlib
+import os
 from pathlib import Path
-
-import pandas as pd
-
-try:
-    from .chatu_lib.config import Config  # when run as module: python -m chatu.main
-except Exception:
-    try:
-        from chatu.chatu_lib.config import Config  # fallback when cwd is repo root
-    except Exception:
-        from chatu_lib.config import Config  # last resort if PYTHONPATH includes chatu/
-
-logging.basicConfig(format='%(asctime)s;%(levelname)s - %(message)s', level=logging.INFO, datefmt='%Y-%m-%d %H:%M:%S')
-
-
-def load_bot_manager(bot: str):
-    # Try to import sibling bot package '<bot>.manager:BotManager'
-    # Special case: chatu bot is at chatu.bot.manager, not chatu.manager
-    if bot == "chatu":
-        module_name = "chatu.bot.manager"
-    else:
-        module_name = f"{bot}.manager"
-    try:
-        module = importlib.import_module(module_name)
-        return getattr(module, "BotManager")
-    except Exception as e:
-        raise ImportError(f"Could not import manager for bot '{bot}': {e}")
+import sys
 
 
 def main():
-    # Load bots list from config instead of ports.csv
-    bots_list = Config().get("bots") or []
-    bots = {bot: {} for bot in bots_list}
+    workspace = Path(__file__).resolve().parents[1] / ".runtime"
+    if not workspace.is_dir():
+        raise SystemExit(f"Run CHATU/modular/stack.py prepare before using {Path(__file__).name}")
+    os.chdir(workspace)
+    sys.path.insert(0, str(workspace))
 
-    parser = argparse.ArgumentParser(
-        prog='Chatu-Manager',
-        description="What do you want to do?",
-        epilog="Choose a valid bot and at least one valid action!",
-    )
+    from modules.config import Config
+    from modules.manager_base import load_bot_manager
+    from modules.service_ports import read_service_ports
 
-    parser.add_argument('bot', type=str, choices=list(bots), help='Which bot are you working on?')
-    parser.add_argument('-i', '--initial_setup', action='store_true', help='Initial setup (templates) for the bot')
-    parser.add_argument('-s', '--scrape', action='store_true', help='Scrape data for the bot')
-    parser.add_argument('-g', '--generate', action='store_true', help='Regenerate training data')
-    parser.add_argument('-t', '--train', action='store_true', help='Retrain the model')
-    parser.add_argument('-r', '--restart', action='store_true', help='Restart the tmux session model')
-    parser.add_argument('-c', '--check', action='store_true', help='Check if the model is running correctly')
-    parser.add_argument('--check_server', type=str, default=None, help='Which server to check: rasa|action')
-    args = parser.parse_args()
-
-    if not (args.initial_setup or args.scrape or args.generate or args.train or args.restart or args.check):
-        parser.print_help()
+    logging.basicConfig(format="%(asctime)s;%(levelname)s - %(message)s", level=logging.INFO,
+                        datefmt="%Y-%m-%d %H:%M:%S")
+    config = Config()
+    services = read_service_ports(Path(config.get("ports_file", "ports.csv")))
+    parser = argparse.ArgumentParser(prog="Chatu-Manager")
+    parser.add_argument("bot", nargs="?", choices=list(services))
+    parser.add_argument("--list-managers", action="store_true", help="List independent lifecycle owners")
+    parser.add_argument("--schedule", choices=("daily", "weekly"), help="List configured maintenance jobs")
+    for short, option in (
+        ("i", "initial_setup"), ("s", "scrape"), ("g", "generate"), ("t", "train"),
+        ("r", "restart"), ("c", "check"), ("f", "find"),
+    ):
+        parser.add_argument(f"-{short}", f"--{option}", action="store_true")
+    parser.add_argument("-cv", "--config_value")
+    parser.add_argument("--check_server", choices=("rasa", "action", "all"))
+    args = vars(parser.parse_args())
+    bot, config_value = args.pop("bot"), args.pop("config_value")
+    schedule = args.pop("schedule")
+    if args.pop("list_managers"):
+        print("\n".join(bot_id for bot_id, row in services.items() if not row.get("managed_by")))
         return
-
-    BotManager = load_bot_manager(args.bot)
-    manager = BotManager(args.bot)
-    manager.dispatch(
-        initial_setup=args.initial_setup,
-        scrape=args.scrape,
-        generate=args.generate,
-        train=args.train,
-        restart=args.restart,
-        check=args.check,
-        check_server=args.check_server,
-    )
+    if schedule:
+        for bot_id, row in services.items():
+            if row.get("daily_scrape") == "1":
+                print(f"scrape\t{bot_id}\tscraper_python.log")
+        if schedule == "weekly":
+            training = [(int(row["weekly_order"]), bot_id, row["weekly_log"])
+                        for bot_id, row in services.items() if row.get("weekly_order")]
+            for _, bot_id, log in sorted(training):
+                print(f"train\t{bot_id}\t{log}")
+        return
+    requested = any(args[key] for key in args if key != "check_server")
+    if requested and bot is None:
+        parser.error("Choose a bot for lifecycle operations")
+    if config_value:
+        print(config.get(config_value))
+    if requested:
+        load_bot_manager(bot, services=services).dispatch(**args)
+    elif not config_value:
+        parser.print_help()
 
 
 if __name__ == "__main__":

@@ -1,66 +1,26 @@
-"""
-This module provides functionality to generate and manage Rasa bot training data, 
-including domain, rules, and NLU data, by merging templates and generating data 
-for specific bots.
+"""Shared Rasa YAML writers and the legacy generator entry point."""
 
-The primary functions included are:
-- `generate`: Initiates the generation process for the specified bot.
-- `write_nlu_yaml`: Writes the NLU data to a YAML file.
-- `write_rules_yaml`: Writes the rules data to a YAML file.
-- `write_domain_yaml`: Writes the domain data to a YAML file.
-- `write_domain_rules_nlu`: Merges and writes the domain, rules, and NLU data.
-- Legacy bot-specific generation functions (now handled by each bot's manager.generate() method)
-"""
-
-import pandas as pd
-import yaml
-import os
-import regex as re
 import logging
-import unicodedata
+import os
 from pathlib import Path
+import unicodedata
 
-from .templates import get_templates
+import regex as re
+import yaml
+
 from .config import Config
+from .templates import get_templates
 
-# Note: The old generate() function and generate_*_data() functions are legacy.
-# Bot-specific generation is now handled by each bot's manager.generate() method.
-# These functions are kept for reference but are not used in the current pipeline.
 
-# Paths to various bot data files (relative to bot directory)
+def generate(bot):
+    from .manager_base import load_bot_manager
+    return load_bot_manager(bot).dispatch(generate=True)
+
+
+bots_path = Config().get("bots_dir")
 nlu_path = "/data/nlu.yml"
 rules_path = "/data/rules.yml"
 domain_path = "/domain.yml"
-
-def _get_bot_dir(bot_name: str) -> Path:
-    """Resolve bot directory at repo root (sibling of chatu/)"""
-    # Special case: chatu bot writes to chatu/data/ instead of chatu/bot/
-    if bot_name == "chatu":
-        # Try to find repo root by looking for chatu/ directory
-        here = Path.cwd()
-        if here.name == "chatu":
-            repo_root = here
-        elif (here / "chatu").exists():
-            repo_root = here / "chatu"
-        elif (here.parent / "chatu").exists():
-            repo_root = here.parent / "chatu"
-        else:
-            # Fallback: assume we're at repo root
-            repo_root = here / "chatu"
-        return repo_root / "data"
-
-    # Try to find repo root by looking for chatu/ directory
-    here = Path.cwd()
-    if here.name == "chatu":
-        repo_root = here.parent
-    elif (here / "chatu").exists():
-        repo_root = here
-    elif (here.parent / "chatu").exists():
-        repo_root = here.parent
-    else:
-        # Fallback: assume we're at repo root
-        repo_root = here
-    return repo_root / bot_name
 
 
 def clean_text(text):
@@ -109,7 +69,7 @@ def write_nlu_yaml(bot, nlu, name=None):
                 if len(elem["examples"][0]) > 0:
                     # Add examples for intents or synonyms
                     for example in elem["examples"][0]:
-                        if not isinstance(example, str):
+                        if not isinstance(example, str): 
                             continue
                         example = re.sub(' +', ' ', example)
                         data += "\n    - " + clean_text(example).strip() #re.sub(r'[^a-zA-Z0-9.,\+\-!?()#\'"\s\n\t:|&äöüßÄÖÜéèêñçÅØŠŽ\p{L}\]\[\_]+', '', example).strip()
@@ -117,13 +77,8 @@ def write_nlu_yaml(bot, nlu, name=None):
                     data += "[]"
 
     # Write the processed data to a YAML file
-    bot_dir = _get_bot_dir(bot)
-    if name is None:
-        file_path = bot_dir / nlu_path.lstrip("/")
-    else:
-        nlu_dir = bot_dir / "data" / "nlu"
-        nlu_dir.mkdir(parents=True, exist_ok=True)
-        file_path = nlu_dir / f"{name}.yml"
+    file_path = bots_path + bot + nlu_path if name is None else bots_path + bot + nlu_path[:-4] + f"/{name}.yml"
+    if name is not None: Path(bots_path + bot + nlu_path[:-4]).mkdir(parents=True, exist_ok=True)
     with open(file_path, 'w') as outfile:
         outfile.write(data)
         #outfile.write(clean_text(data))#re.sub(r'[^a-zA-Z0-9.\+,\-!?()#\'"\s\n\t:|&äöüßÄÖÜéèêñçÅØŠŽ\p{L}\]\[\_]+', '', data))
@@ -140,8 +95,7 @@ def write_rules_yaml(bot, rules):
     :type rules: dict
     """
 
-    bot_dir = _get_bot_dir(bot)
-    with open(bot_dir / rules_path.lstrip("/"), 'w') as outfile:
+    with open(bots_path + bot + rules_path, 'w') as outfile:
         outfile.write(yaml.dump(rules, allow_unicode=True, sort_keys=False).encode("utf-8").decode("ascii", "ignore"))
     logging.info("Write rules yaml Done!")
 
@@ -154,8 +108,7 @@ def write_domain_yaml(bot, domain):
     :param domain: The domain data to write.
     :type domain: dict
     """
-    bot_dir = _get_bot_dir(bot)
-    with open(bot_dir / domain_path.lstrip("/"), 'w') as outfile:
+    with open(bots_path + bot + domain_path, 'w') as outfile:
         outfile.write(yaml.dump(domain, allow_unicode=True, sort_keys=False).encode("utf-8").decode("ascii", "ignore"))
     logging.info("Write domain yaml Done!")
 
@@ -208,9 +161,7 @@ def write_domain_rules_nlu(bot, intents, action=None, entities=[], synonyms=[], 
                 }
             )
         write_rules_yaml(bot, rules)
-
+    
     # Write the NLU and domain data to YAML files
     write_nlu_yaml(bot, nlu, nlu_file_name)
     write_domain_yaml(bot, domain)
-
-# Note: master data generation for the 'chatu' bot now lives in chatu/bot/manager.py
