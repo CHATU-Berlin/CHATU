@@ -5,3 +5,6 @@ __pycache__/
 *.sqlite3
 *.log
 models/
+chat_logs.db
+chat_logs.db-shm
+chat_logs.db-wal
