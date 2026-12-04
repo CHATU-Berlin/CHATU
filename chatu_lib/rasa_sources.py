@@ -60,7 +60,7 @@ def service_source(chatu, services, bot_id):
     return rasa_source(repo, bot_id, row.get("managed_by") or bot_id, repository_config(repo))
 
 
-def render_training_inputs(chatu, source, target, bot_id):
+def render_training_inputs(chatu, source, target, bot_id, *, read_versioned_nlu=True):
     templates = chatu / "templates/rasa"
     shared = json.loads((templates / "domain/shared.json").read_text(encoding="utf-8"))
     defaults = {
@@ -79,7 +79,7 @@ def render_training_inputs(chatu, source, target, bot_id):
             rules = overlay({"version": shared_rules["version"]}, load_yaml(data / "rules.yml"))
             write_yaml(target / "data/rules.yml", rules)
     nlu = chatu.parent / "Data/rasa-nlu" / bot_id
-    if nlu.is_dir():
+    if read_versioned_nlu and nlu.is_dir():
         shutil.copytree(nlu, target / "data", dirs_exist_ok=True)
 
 

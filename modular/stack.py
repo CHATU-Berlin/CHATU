@@ -179,6 +179,7 @@ def prepare(source, python):
     try:
         data_repo = ROOT / "Data"
         data_settings = read_json(data_repo / "config.json")
+        local_nlu = set(data_settings.get("local_nlu", ()))
         for source_path, runtime_path in data_settings["inputs"].items():
             shutil.copytree(data_repo / source_path, staging / runtime_path, dirs_exist_ok=True,
                             ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
@@ -201,8 +202,9 @@ def prepare(source, python):
 
             target = staging / "bots" / key
             link_bot_code(bot, target)
-            render_training_inputs(CHATU, bot["rasa_dir"], target, key)
-            if not (data_repo / "rasa-nlu" / key).is_dir():
+            uses_local_nlu = key in local_nlu
+            render_training_inputs(CHATU, bot["rasa_dir"], target, key, read_versioned_nlu=not uses_local_nlu)
+            if uses_local_nlu:
                 copy_local_nlu(source, key, target)
             shutil.copy2(RASA_BASE / "credentials.yml", target / "credentials.yml")
             old = bot["rasa_dir"] / "old"
