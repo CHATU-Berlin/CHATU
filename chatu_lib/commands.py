@@ -25,8 +25,6 @@ import os
 import shutil
 import smtplib
 import subprocess
-import pandas as pd
-import requests
 
 from .config import Config
 
@@ -50,6 +48,8 @@ def _cuda_visible_devices_for_bot(bots: dict, bot: str, *, preferred_gpu_index: 
     - Only enable GPU when ports.csv requests it (gpu > 0)
     - AND the current host appears to have an NVIDIA device available.
     """
+    import pandas as pd
+
     gpu_requested = False
     try:
         gpu_val = bots.get(bot, {}).get("gpu")
@@ -87,6 +87,7 @@ def server_health_check(bot, delete_and_restart=False, manager=None):
     :param bot: Name of the bot to train.
     :type bot: str
     """
+    import pandas as pd
     import time
     logging.info(f"Checking on {bot.title()} Rasa and Action Servers.")
     status = 0
@@ -139,24 +140,8 @@ def server_health_check(bot, delete_and_restart=False, manager=None):
     ports.to_csv(Config().get("ports_file"), index=False)
     send_health_warning(bot, status)
 
-def send_health_warning(bot, status):
-    """
-    Send warning after health check on rasa and action server.
-    Options:
-    - Status 0 (everything is healthy)
-    - Status 1 (rasa server offline)
-    - Status 2 (action server offline)
-    - Status 3 (both servers offline)
-
-    :param status: status
-    :type status: int
-    """
-
-    if status < 1: return
-    # Allow overriding recipients for safe testing (e.g. local debug mailbox).
-    # Supports either config key `health_warning_emails` (list or comma-separated string)
-    # or env var `CHATU_HEALTH_WARNING_EMAILS` (comma-separated).
-    to_email = Config().get("health_warning_emails")
+def warning_recipients(config=None):
+    to_email = (config or Config()).get("health_warning_emails")
     env_override = os.getenv("CHATU_HEALTH_WARNING_EMAILS")
     if env_override:
         to_email = env_override
@@ -164,6 +149,14 @@ def send_health_warning(bot, status):
         to_email = [e.strip() for e in to_email.split(",") if e.strip()]
     if not isinstance(to_email, list) or len(to_email) == 0:
         to_email = ["p.goerzig@tu-berlin.de", "stefan.hillmann@tu-berlin.de", "adnan.ahmad@tu-berlin.de"]
+    return to_email
+
+
+def send_health_warning(bot, status):
+    """Send a warning when a Rasa or action server health check fails."""
+    if status < 1:
+        return
+    to_email = warning_recipients()
 
     status_meaning = ["everything is healthy", "rasa server offline", "action server offline", "rasa & action servers offline"]
     status_window = [None, "rasa", "action", "<rasa/action>"]
@@ -194,6 +187,8 @@ def check(bot, server="rasa", ports=None):
     :type server: str
     :return: Boolean indicating if the check passed or failed.
     """
+    import requests
+
     logging.info(f"Start Check {bot.title()} {server.title()} Server")
 
     if server not in ["rasa", "action"]: return None
@@ -305,7 +300,7 @@ def _env_bool(name: str, default: bool) -> bool:
     return v.strip().lower() in {"1", "true", "yes", "y", "on"}
 
 
-def send_email(subject, body, to_email, from_email=None, from_password=None):
+def send_email(subject, body, to_email, from_email=None, from_password=None, *, config=None):
     """
     Send an email via SMTP.
 
@@ -317,7 +312,7 @@ def send_email(subject, body, to_email, from_email=None, from_password=None):
     - from: config `smtp_from_email` or env `CHATU_SMTP_FROM_EMAIL`
     - dry-run: env `CHATU_EMAIL_DRY_RUN` (log only, do not connect)
     """
-    cfg = Config()
+    cfg = config if config is not None else Config()
     if _env_bool("CHATU_EMAIL_DRY_RUN", False):
         logging.info('Email dry-run enabled; would send subject="%s" to=%s', subject, to_email)
         return True

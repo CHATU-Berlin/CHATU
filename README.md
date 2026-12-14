@@ -78,9 +78,22 @@ python3 CHATU/modular/stack.py train sekretariat chatu --generate
 services puts the gateway last. New model archives go into
 `.runtime/bots/<id>/models/`. Restart the relevant Rasa sessions to load them.
 
+The training command checks each candidate's intent predictions before
+publication using a seeded sample of unambiguous training examples and
+fixed gateway cases for CHATU. A wrong top intent is a warning if the
+expected intent appears lower in the ranking. A missing expected intent
+is critical. The report shows the expected and predicted intent, their
+confidence scores and the expected rank. If more than 25% of evaluated
+cases have the wrong top intent, the previous model stays active.
+
+The shared launcher and weekly training script collect diagnostics in one
+email per run using the configured health-warning recipients. The direct
+CLI sends one email per training invocation when findings are present.
+
 Sekretariat owns the AZ fallback under `Sekretariat/backup_nlu/`. Its
 manager trains and publishes the dialogue and backup models together with
-the staged mapping. Starting or restarting Sekretariat also starts or
+the staged mapping. The automatic intent check covers the dialogue model.
+Starting or restarting Sekretariat also starts or
 restarts `az:rasa` on port `1233`.
 
 The [shared CLI](main.py) also exposes lifecycle steps individually. For
@@ -88,6 +101,22 @@ example, after activating the installed environment, run
 `python CHATU/main.py sekretariat --scrape` or
 `python CHATU/main.py sekretariat --generate`. The existing
 `.runtime/main.py` entrypoint uses the same manager.
+
+## Regression tests
+
+Run these commands from the CHATU repository after preparing the workspace.
+
+```bash
+./scripts/test_stack.sh
+CHATU_REAL_LIFECYCLE=1 ./scripts/test_stack.sh
+./scripts/test_stack.sh nlu --seed 42 --output /tmp/chatu-nlu.json
+./scripts/test_stack.sh gateway --output /tmp/chatu-gateway.json
+```
+
+The real lifecycle test uses a temporary runtime, a private tmux socket and
+a local test mailbox. Run `git config --local core.hooksPath .githooks` to
+enable the standard suite before commits. Use `nlu --bot az` for manual
+diagnosis of the backup parser.
 
 ## Logs and migration
 

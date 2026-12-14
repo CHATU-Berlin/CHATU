@@ -1,6 +1,7 @@
 """Assemble and supervise the modular Chatu services."""
 
 import argparse
+from contextlib import nullcontext
 import fcntl
 import json
 import os
@@ -25,6 +26,8 @@ RASA_BASE = TEMPLATES / "rasa/base"
 
 sys.path.insert(0, str(CHATU))
 from chatu_lib.bot_sources import rasa_source, repository_config
+from chatu_lib.config import Config
+from chatu_lib.manager_base import TRAINING_REPORT_ENV, training_report
 from chatu_lib.rasa_sources import copy_local_nlu, render_training_inputs
 from chatu_lib.service_ports import read_service_ports
 
@@ -447,15 +450,20 @@ def status(session_only=False):
 
 def train(ids, generate, dry_run):
     python, env = environment()
-    for bot in selected_bots(ids, by_owner=True):
-        if bot["id"] != bot["owner_id"]:
-            continue
-        command = [python, str(CHATU / "main.py"), bot["id"], "--train"]
-        if generate:
-            command.append("--generate")
-        print(shlex.join(command), flush=True)
-        if not dry_run:
-            subprocess.run(command, cwd=STATE, env=env, check=True)
+    bots = selected_bots(ids, by_owner=True)
+    config = Config(STATE / "config.json", STATE / "config_local.json")
+    with nullcontext(None) if dry_run else training_report(STATE, "Model training", config) as report:
+        if report is not None:
+            env[TRAINING_REPORT_ENV] = str(report.path)
+        for bot in bots:
+            if bot["id"] != bot["owner_id"]:
+                continue
+            command = [python, str(CHATU / "main.py"), bot["id"], "--train"]
+            if generate:
+                command.append("--generate")
+            print(shlex.join(command), flush=True)
+            if not dry_run:
+                subprocess.run(command, cwd=STATE, env=env, check=True)
 
 
 def main():

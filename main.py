@@ -15,7 +15,7 @@ def main():
     sys.path.insert(0, str(workspace))
 
     from modules.config import Config
-    from modules.manager_base import load_bot_manager
+    from modules.manager_base import ModelValidationError, load_bot_manager
     from modules.service_ports import read_service_ports
 
     logging.basicConfig(format="%(asctime)s;%(levelname)s - %(message)s", level=logging.INFO,
@@ -55,10 +55,14 @@ def main():
     if config_value:
         print(config.get(config_value))
     if requested:
-        load_bot_manager(bot, services=services).dispatch(**args)
+        try:
+            load_bot_manager(bot, services=services).dispatch(**args)
+        except ModelValidationError as error:
+            logging.error("%s", error)
+            return 1
     elif not config_value:
         parser.print_help()
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

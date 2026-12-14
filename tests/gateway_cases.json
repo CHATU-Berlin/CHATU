@@ -1,0 +1,27 @@
+[
+  {
+    "bot": "chatu",
+    "text": "Bitte zeig mir die Bedienungsanleitung.",
+    "expected": "help"
+  },
+  {
+    "bot": "mentor",
+    "text": "Was ist ein Prüfungsausschuss?",
+    "expected": "pruefungsausschuss"
+  },
+  {
+    "bot": "mts",
+    "text": "Welche Module gibt es für den Bachelor Medieninformatik?",
+    "expected": "inform+request"
+  },
+  {
+    "bot": "sekretariat",
+    "text": "Wie bewerbe ich mich für den Bachelor Medieninformatik und was sind die Voraussetzungen?",
+    "expected": "bewerben-und-einschreiben"
+  },
+  {
+    "bot": "smalltalk",
+    "text": "Hallo!",
+    "expected": "greet"
+  }
+]
