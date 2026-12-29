@@ -1,83 +1,115 @@
+"""Check routing samples against the training data in the assembled workspace."""
+
+from collections import defaultdict
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from check_routing import archive_cases, check_gateway, load_examples, ranked_result, sample_cases
+import yaml
+
+from training_data import intent_samples, training_data
+from check_routing import archive_cases, check_gateway, load_examples, sample_cases, text_key
 
 
 class RoutingCheckTests(unittest.TestCase):
-    def test_reports_top_intent_and_expected_rank_and_confidences(self):
-        prediction = {
-            "intent": {"name": "sekretariat", "confidence": 0.7},
-            "intent_ranking": [{"name": "sekretariat", "confidence": 0.7}, {"name": "help", "confidence": 0.3}],
-        }
-        result = ranked_result({"expected": "help"}, prediction)
-        self.assertFalse(result["passed"])
-        self.assertEqual(result["actual"], "sekretariat")
-        self.assertEqual(result["actual_confidence"], 0.7)
-        self.assertEqual(result["expected_confidence"], 0.3)
-        self.assertEqual(result["expected_rank"], 2)
-        self.assertEqual(result["ranking"], ["sekretariat", "help"])
-        missing = ranked_result({"expected": "mentor"}, prediction)
-        self.assertFalse(missing["passed"])
-        self.assertIsNone(missing["expected_rank"])
-        self.assertIsNone(missing["expected_confidence"])
-        self.assertTrue(ranked_result({"expected": "sekretariat"}, {"intent": prediction["intent"]})["passed"])
+    @classmethod
+    def setUpClass(cls):
+        cls.services, cls.corpora = training_data()
+        cls.direct = list(cls.corpora)
+        cls.labels = {}
+        cls.owners = defaultdict(set)
+        for bot, examples in cls.corpora.items():
+            labels = defaultdict(set)
+            for intent, texts in examples.items():
+                for text in texts:
+                    key = text_key(text)
+                    labels[key].add(intent)
+                    if bot != "chatu":
+                        cls.owners[key].add(bot)
+            cls.labels[bot] = labels
 
-    def test_examples_are_plain_text_and_support_both_rasa_yaml_formats(self):
-        with tempfile.TemporaryDirectory() as directory:
-            data = Path(directory)
-            (data / "examples.yml").write_text(
-                'version: "3.1"\nnlu:\n'
-                "- intent: help\n  examples: |\n    - Help with [ISIS](service)\n    - /help\n"
-                '- intent: lookup\n  examples:\n    - text: \'Find [MOSES]{"entity":"service"}\'\n',
-                encoding="utf-8",
-            )
-            self.assertEqual(load_examples(data), {"help": {"Help with ISIS"}, "lookup": {"Find MOSES"}})
+    def test_both_rasa_formats_preserve_current_intents_and_texts(self):
+        for bot in self.direct:
+            examples = dict(intent_samples(bot))
+            self.assertTrue(examples)
+            for structured in (False, True):
+                with self.subTest(bot=bot, structured=structured), tempfile.TemporaryDirectory() as folder:
+                    records = []
+                    for intent, text in examples.items():
+                        values = [{"text": text}] if structured else f"- {text}\n- /{intent}\n"
+                        records.append({"intent": intent, "examples": values})
+                    path = Path(folder) / "nlu.yml"
+                    path.write_text(yaml.safe_dump({"nlu": records}, allow_unicode=True), encoding="utf-8")
+                    self.assertEqual(load_examples(path.parent), {label: {text} for label, text in examples.items()})
 
-    def test_sampling_checks_all_labels_and_flags_conflicting_gateway_examples(self):
-        services = {bot: {"direct": direct} for bot, direct in
-                    (("chatu", "1"), ("mentor", "1"), ("mts", "1"), ("az", "0"))}
-        corpora = {
-            "chatu": {"help": {"same question"}, "mentor": {"find the exam board"}},
-            "mentor": {"exams": {"Find the exam board"}, "advice": {"Same question"}},
-            "mts": {"modules": {"List modules"}},
-            "az": {"fallback": {"Find the exam board"}},
-        }
-        bots = ["mentor", "az"]
-        cases = list(sample_cases(corpora, services, bots, None, 1, 42))
-        self.assertEqual(cases, list(sample_cases(corpora, services, bots, None, 1, 42)))
-        self.assertEqual([(case["bot"], case["expected"]) for case in cases if case["kind"] == "intent"],
-                         [("mentor", "advice"), ("mentor", "exams"), ("az", "fallback")])
-        self.assertIn("skipped", cases[1])
-        self.assertNotIn("skipped", cases[3])
-        sampled = list(sample_cases(corpora, services, ["mentor"], None, 1, 42, through_gateway=True))
-        self.assertEqual([case["expected"] for case in sampled], ["advice", "exams"])
-        self.assertIn("skipped", sampled[0])
+    def test_candidate_covers_each_current_intent_once(self):
+        self.assertTrue(self.corpora)
+        for bot, examples in self.corpora.items():
+            with self.subTest(bot=bot):
+                cases = list(archive_cases(self.corpora, self.services, bot, None, 1, 42))
+                self.assertCountEqual([case["expected"] for case in cases], examples.keys())
+                for case in cases:
+                    intent = case["expected"]
+                    self.assertEqual(case["bot"], bot)
+                    eligible = {text for text in examples[intent]
+                                if self.labels[bot][text_key(text)] == {intent}}
+                    if eligible:
+                        self.assertIn(case["text"], eligible)
+                    else:
+                        self.assertIn("skipped", case)
 
-    def test_gateway_requires_a_specialist_reply_and_the_actual_tracker_intent(self):
-        case = {"bot": "mentor", "expected": "exams", "text": "Find the exam board"}
-        services = {"chatu": {"rasa_port": 1230}, "mentor": {"rasa_port": 1234}}
-        reply = [{"custom": {"bot": "mentor"}}]
-        for actual, expected_result in (("exams", True), ("other", False)):
-            events = {"events": [{"event": "user", "parse_data": {"intent": {"name": actual}}}]}
-            with patch("check_routing.request", side_effect=[reply, events]) as request:
-                result, = check_gateway(None, [case], services)
-            self.assertEqual(result["passed"], expected_result)
-            sender = request.call_args_list[0].kwargs["payload"]["sender"]
-            self.assertEqual(request.call_args_list[1].args[1], services["mentor"])
-            self.assertIn(f"/{sender}/tracker", request.call_args_list[1].args[2])
+    def test_gateway_uses_current_specialist_and_local_intents(self):
+        cases = list(sample_cases(self.corpora, self.services, self.direct, None, 1, 42,
+                                  through_gateway=True))
+        expected = [(bot, intent) for bot, examples in self.corpora.items() for intent in examples
+                    if bot != "chatu" or intent not in self.direct]
+        self.assertTrue(expected)
+        self.assertCountEqual([(case["bot"], case["expected"]) for case in cases], expected)
+        for case in cases:
+            bot, intent = case["bot"], case["expected"]
+            with self.subTest(bot=bot, intent=intent):
+                texts = self.corpora[bot][intent]
+                if "text" not in case:
+                    self.assertIn("skipped", case)
+                    self.assertFalse(any(self.labels[bot][text_key(text)] == {intent} for text in texts))
+                    continue
+                self.assertIn(case["text"], texts)
+                key = text_key(case["text"])
+                self.assertEqual(self.labels[bot][key], {intent})
+                if bot != "chatu":
+                    conflicts = self.owners[key] != {bot} or self.labels["chatu"].get(key, {bot}) != {bot}
+                    self.assertEqual("skipped" in case, conflicts)
 
-    def test_candidate_checks_only_its_model_and_includes_fixed_routes_for_chatu(self):
-        services = {"chatu": {"direct": "1"}, "mts": {"direct": "1"}}
-        corpora = {"chatu": {"help": {"Help please"}}, "mts": {"request": {"Which modules?"}}}
-        cases = list(archive_cases(corpora, services, "mts", None, 1, 42))
-        self.assertEqual([(case["kind"], case["expected"]) for case in cases], [("intent", "request")])
+    def test_nlu_routes_use_the_bot_that_supplied_the_utterance(self):
+        cases = list(sample_cases(self.corpora, self.services, self.direct, None, 1, 42))
+        routes = [(case["expected"], case["text"]) for case in cases if case["kind"] == "gateway_nlu"]
+        specialists = []
+        for case in cases:
+            if case["kind"] != "intent" or "text" not in case:
+                continue
+            bot = case["bot"]
+            self.assertIn(case["text"], self.corpora[bot][case["expected"]])
+            if bot != "chatu":
+                specialists.append((bot, case["text"]))
+        self.assertCountEqual(routes, specialists)
 
-        cases = list(archive_cases(corpora, services, "chatu", None, 1, 42))
-        self.assertEqual([(case["kind"], case["bot"], case["expected"]) for case in cases], [
-            ("intent", "chatu", "help"), ("gateway_nlu", "chatu", "help"), ("gateway_nlu", "mts", "mts"),
-        ])
+    def test_gateway_checks_the_returned_specialist_and_its_tracker_label(self):
+        # Exercise the response checker locally without creating a conversation.
+        cases = sample_cases(self.corpora, self.services, self.direct, None, 1, 42, through_gateway=True)
+        for case in cases:
+            bot = case["bot"]
+            if bot == "chatu" or "skipped" in case:
+                continue
+            label = case["expected"]
+            reply = [{"custom": {"bot": bot}}]
+            tracker = {"events": [{"event": "user", "parse_data": {"intent": {"name": label}}}]}
+            for responses, passed in (([reply, tracker], True), ([reply, {"events": []}], False),
+                                      ([[], tracker], False)):
+                with self.subTest(bot=bot, intent=label), patch("check_routing.request", side_effect=responses) as call:
+                    result, = check_gateway(None, [case], self.services)
+                    self.assertEqual(result["passed"], passed, result)
+                    payload = call.call_args_list[0].kwargs["payload"]
+                    self.assertEqual(payload["message"], case["text"])
+                    self.assertEqual(call.call_args.args[1], self.services[bot])
+                    self.assertIn(f"/{payload['sender']}/tracker", call.call_args.args[2])

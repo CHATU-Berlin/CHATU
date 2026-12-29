@@ -4,6 +4,7 @@ import csv
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
@@ -14,8 +15,41 @@ import unittest
 from urllib.error import URLError
 from urllib.request import build_opener, ProxyHandler, Request
 
+import yaml
 
-CHATU = Path(__file__).resolve().parents[1]
+from training_data import CHATU, training_data
+
+
+def keyword_examples():
+    """Find real phrases that can trigger the keyword classifier's ambiguity rule."""
+    _, corpora = training_data()
+    for corpus in corpora.values():
+        words = {text: label for label, texts in corpus.items() for text in sorted(texts)
+                 if text.isalpha() and len(text) > 2}
+        baseline = {}
+        conflicts = {}
+        for label, texts in sorted(corpus.items()):
+            if label in baseline:
+                continue
+            for phrase in sorted(texts, key=lambda text: (len(text), text)):
+                if not re.fullmatch(r"\w+(?: \w+)+", phrase):
+                    continue
+                short = next((w for w in phrase.split() if w in words and words[w] != label
+                              and words[w] not in baseline), None)
+                if not short or any(old.casefold() in phrase.casefold() for old in baseline.values()):
+                    continue
+                other = next((w for w, owner in words.items() if owner == label
+                              and w.casefold() not in short.casefold()
+                              and all(w.casefold() not in t.casefold() for _, t in conflicts.values())), None)
+                if other is None or any(short.casefold() in t.casefold() for _, t in conflicts.values()):
+                    continue
+                baseline[words[short]] = short
+                baseline[label] = other
+                conflicts[words[short]] = (label, phrase)
+                if len(conflicts) == 2:
+                    return baseline, conflicts
+                break
+    raise AssertionError("Need two independent keyword overlaps from the current NLU data")
 
 
 @unittest.skipUnless(os.environ.get("CHATU_REAL_LIFECYCLE") == "1", "enable with CHATU_REAL_LIFECYCLE=1")
@@ -60,14 +94,14 @@ def send_email(subject, body, to_email, **kwargs):
         config = ("recipe: default.v1\nlanguage: en\nassistant_id: regression-fixture\n"
                   "pipeline:\n- name: KeywordIntentClassifier\npolicies: []\n")
         (fixture / "config.yml").write_text(config, encoding="utf-8")
-        (fixture / "domain.yml").write_text("intents:\n- greet\n- goodbye\n- thanks\n- confirm\n", encoding="utf-8")
-        examples = (
-            'version: "3.1"\nnlu:\n- intent: greet\n  examples: |\n    - hello\n'
-            "- intent: goodbye\n  examples: |\n    - goodbye\n"
-            "- intent: thanks\n  examples: |\n    - thanks\n"
-            "- intent: confirm\n  examples: |\n    - okay\n"
-        )
-        (fixture / "data/nlu.yml").write_text(examples, encoding="utf-8")
+        examples, conflicts = keyword_examples()
+        (fixture / "domain.yml").write_text(yaml.safe_dump({"intents": list(examples)}), encoding="utf-8")
+
+        def write_examples():
+            records = [{"intent": label, "examples": [{"text": text}]} for label, text in examples.items()]
+            (fixture / "data/nlu.yml").write_text(yaml.safe_dump({"version": "3.1", "nlu": records}), encoding="utf-8")
+
+        write_examples()
         source = root / "source"
         models = source / "bots/fixture/models"
         models.mkdir(parents=True)
@@ -108,7 +142,8 @@ def send_email(subject, body, to_email, **kwargs):
                 return json.load(response)["intent"]["name"]
 
         command("prepare", "--source", str(source), "--python", sys.executable)
-        self.assertIn("4 passed, 0 failed", command("train", "fixture", "--generate").stdout)
+        total = len(examples)
+        self.assertIn(f"{total} passed, 0 failed", command("train", "fixture", "--generate").stdout)
         models_dir = root / ".runtime/bots/fixture/models"
         archives = sorted(models_dir.glob("*.tar.gz"))
         self.assertEqual(sum(not model.is_symlink() for model in archives), 1)
@@ -116,36 +151,42 @@ def send_email(subject, body, to_email, **kwargs):
         try:
             command("start", "fixture")
             wait_until_ready()
-            self.assertEqual(parse("hello"), "greet")
+            for intent, text in examples.items():
+                self.assertEqual(parse(text), intent)
 
-            # KeywordIntentClassifier drops the shorter keyword shared by these two intents.
-            revised = examples.replace("- goodbye\n", "- hello goodbye\n")
-            (fixture / "data/nlu.yml").write_text(revised, encoding="utf-8")
+            # Introduce one real keyword overlap at a time in the private training copy.
+            first, second = conflicts
+            first_text, second_text = examples[first], examples[second]
+            target, phrase = conflicts[first]
+            examples[target] = phrase
+            write_examples()
             warning = command("train", "fixture", "--generate")
-            self.assertIn("3 passed, 1 failed", warning.stdout)
-            self.assertIn("1/4 incorrect top intents (25.0%)", warning.stderr)
+            self.assertIn(f"{total - 1} passed, 1 failed", warning.stdout)
+            self.assertIn(f"1/{total} incorrect top intents ({1 / total:.1%})", warning.stderr)
             released = set(models_dir.glob("*.tar.gz"))
             self.assertEqual(len(released - set(archives)), 1)
             mailbox = root / "test-mail.jsonl"
             mail, = (json.loads(line) for line in mailbox.read_text().splitlines())
             self.assertEqual(mail["to"], ["test@example.invalid"])
             self.assertIn("CRITICAL", mail["subject"])
-            self.assertIn("expected greet (unavailable, absent from ranking)", mail["body"])
+            self.assertIn(f"expected {first} (unavailable, absent from ranking)", mail["body"])
 
-            (fixture / "data/nlu.yml").write_text(revised.replace("- okay\n", "- thanks okay\n"), encoding="utf-8")
+            second_target, second_phrase = conflicts[second]
+            examples[second_target] = second_phrase
+            write_examples()
             rejected = command("train", "fixture", "--generate", check=False)
             self.assertNotEqual(rejected.returncode, 0)
             self.assertIn("Above the 25% limit", rejected.stderr)
             self.assertEqual(set(models_dir.glob("*.tar.gz")), released)
             _, rejection_mail = (json.loads(line) for line in mailbox.read_text().splitlines())
-            self.assertIn("expected greet", rejection_mail["body"])
-            self.assertIn("expected thanks", rejection_mail["body"])
+            self.assertIn(f"expected {first}", rejection_mail["body"])
+            self.assertIn(f"expected {second}", rejection_mail["body"])
 
             command("restart", "fixture")
             wait_until_ready()
-            self.assertIsNone(parse("hello"))
-            self.assertEqual(parse("hello goodbye"), "goodbye")
-            self.assertEqual(parse("thanks"), "thanks")
+            self.assertIsNone(parse(first_text))
+            self.assertEqual(parse(phrase), target)
+            self.assertEqual(parse(second_text), second)
         finally:
             command("stop")
         self.assertEqual(command("status", "--session-only", check=False).returncode, 1)

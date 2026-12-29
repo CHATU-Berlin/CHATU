@@ -79,8 +79,8 @@ services puts the gateway last. New model archives go into
 `.runtime/bots/<id>/models/`. Restart the relevant Rasa sessions to load them.
 
 The training command checks each candidate's intent predictions before
-publication using a seeded sample of unambiguous training examples and
-fixed gateway cases for CHATU. A wrong top intent is a warning if the
+publication using a seeded sample of unambiguous examples from each bot's
+current training data. A wrong top intent is a warning if the
 expected intent appears lower in the ranking. A missing expected intent
 is critical. The report shows the expected and predicted intent, their
 confidence scores and the expected rank. If more than 25% of evaluated
@@ -112,6 +112,9 @@ CHATU_REAL_LIFECYCLE=1 ./scripts/test_stack.sh
 ./scripts/test_stack.sh nlu --seed 42 --output /tmp/chatu-nlu.json
 ./scripts/test_stack.sh gateway --output /tmp/chatu-gateway.json
 ```
+
+Gateway checks sample the current training utterances per intent. Each example
+creates a conversation. Use NLU mode for session-free intent checks.
 
 The real lifecycle test uses a temporary runtime, a private tmux socket and
 a local test mailbox. Run `git config --local core.hooksPath .githooks` to

@@ -123,10 +123,6 @@ def ranked_result(case, prediction):
             "passed": expected == actual}
 
 
-def gateway_cases():
-    return json.loads((CHATU / "tests/gateway_cases.json").read_text(encoding="utf-8"))
-
-
 async def check_archive(model, cases):
     from rasa.core.agent import Agent
     from rasa.utils.log_utils import configure_structlog
@@ -148,11 +144,6 @@ async def check_archive(model, cases):
 
 def archive_cases(corpora, services, bot, intents, samples, seed):
     yield from sample_cases(corpora, services, [bot], intents, samples, seed, check_routes=False)
-    if bot == "chatu" and not intents:
-        for case in gateway_cases():
-            target = case["bot"]
-            if target == bot or services.get(target, {}).get("direct") == "1":
-                yield {**case, "kind": "gateway_nlu", "expected": case["expected"] if target == bot else target}
 
 
 def check_nlu(client, cases, services):
@@ -218,7 +209,7 @@ def main():
     parser.add_argument("--bot", action="append", help="Repeat to select more than one bot")
     parser.add_argument("--model", type=Path, help="Test a local model archive for one bot in nlu mode")
     parser.add_argument("--intent", action="append", help="Only sample the given NLU intent(s)")
-    parser.add_argument("--sampled", action="store_true", help="Send sampled examples through the gateway webhook")
+    parser.add_argument("--sampled", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--samples", type=int, default=1, help="Random samples per NLU intent")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--output", type=Path, help="Write the full JSON report to this path")
@@ -229,8 +220,6 @@ def main():
         parser.error("--sampled requires gateway mode")
     if args.model is not None and (args.mode != "nlu" or len(args.bot or []) != 1):
         parser.error("--model requires nlu mode and one --bot")
-    if args.mode == "gateway" and args.intent and not args.sampled:
-        parser.error("--intent requires nlu or gateway --sampled")
 
     workspace = args.workspace.resolve()
     try:
@@ -244,21 +233,18 @@ def main():
             raise ValueError("The gateway chatu is missing from the port registry")
         if args.mode == "gateway" and set(bots) - set(direct):
             raise ValueError("Gateway checks require directly routable bots. Use nlu for managed parsers.")
-        if args.mode == "nlu" or args.sampled:
-            directory = workspace / config.get("bots_dir", "bots")
-            needed = set(bots) if args.model else set(bots) | set(direct) | {"chatu"}
-            corpora = {bot: load_examples(directory / bot / "data") for bot in sorted(needed)}
-            if args.intent:
-                missing = set(args.intent) - {intent for bot in bots for intent in corpora[bot]}
-                if missing:
-                    raise ValueError("Unknown intent(s) for selected bots: " + ", ".join(sorted(missing)))
-            if args.model:
-                cases = archive_cases(corpora, services, bots[0], args.intent, args.samples, args.seed)
-            else:
-                cases = sample_cases(corpora, services, bots, args.intent, args.samples, args.seed,
-                                     through_gateway=args.sampled)
+        directory = workspace / config.get("bots_dir", "bots")
+        needed = set(bots) if args.model else set(bots) | set(direct) | {"chatu"}
+        corpora = {bot: load_examples(directory / bot / "data") for bot in sorted(needed)}
+        if args.intent:
+            missing = set(args.intent) - {intent for bot in bots for intent in corpora[bot]}
+            if missing:
+                raise ValueError("Unknown intent(s) for selected bots: " + ", ".join(sorted(missing)))
+        if args.model:
+            cases = archive_cases(corpora, services, bots[0], args.intent, args.samples, args.seed)
         else:
-            cases = [case for case in gateway_cases() if case["bot"] in bots]
+            cases = sample_cases(corpora, services, bots, args.intent, args.samples, args.seed,
+                                 through_gateway=args.mode == "gateway")
     except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError) as error:
         parser.error(str(error))
 
@@ -282,8 +268,7 @@ def main():
     for bot, kind in sorted({(bot, kind) for bot, kind, _ in counts}):
         print(f"{bot:12} {kind:17} {counts[bot, kind, 'passed']} passed, "
               f"{counts[bot, kind, 'failed']} failed, {counts[bot, kind, 'skipped']} skipped")
-    if args.mode == "nlu" or args.sampled:
-        print(f"Seed: {args.seed}")
+    print(f"Seed: {args.seed}")
     if args.output:
         args.output.parent.mkdir(exist_ok=True, parents=True)
         args.output.write_text(json.dumps({"mode": args.mode, "seed": args.seed, "results": results},

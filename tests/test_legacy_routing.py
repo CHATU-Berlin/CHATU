@@ -7,16 +7,24 @@ from unittest.mock import Mock, patch
 import pandas as pd
 
 from bots.chatu.actions.actions import ActionReact
+from training_data import training_data
 
 
 class LegacyRoutingTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        _, corpora = training_data()
+        gateway = corpora["chatu"]
+        cls.specialist = next(bot for bot in corpora if bot in gateway)
+        cls.commands = sorted(label for label, texts in gateway.items() if texts and label not in corpora)
+
     def run_action(self, args):
         with patch("bots.chatu.actions.actions.Arguments", return_value=args):
             return ActionReact().run(Mock(), Mock(), {})
 
     def test_explicitly_addressed_bot_receives_the_turn(self):
         args = SimpleNamespace(
-            bot="sekretariat", confidence=0.4, directly_addressed=True,
+            bot=self.specialist, confidence=0.4, directly_addressed=True,
             multiple_possible_bots=Mock(), let_module_answer=Mock(),
             end=Mock(return_value=[]),
         )
@@ -26,24 +34,26 @@ class LegacyRoutingTests(unittest.TestCase):
         args.multiple_possible_bots.assert_not_called()
 
     def test_master_command_dispatches_without_a_specialist(self):
-        help_command = Mock()
+        label = self.commands[0]
+        command = Mock()
         args = SimpleNamespace(
-            bot="chatu", intent="help", explicit_command=True, confidence=0.4,
-            master_functions={"help": help_command}, end=Mock(return_value=[]),
+            bot="chatu", intent=label, explicit_command=True, confidence=0.4,
+            master_functions={label: command}, end=Mock(return_value=[]),
         )
 
         self.assertEqual(self.run_action(args), [])
-        help_command.assert_called_once_with()
+        command.assert_called_once_with()
 
     def test_highest_ranked_master_command_is_used(self):
-        help_command, who_command = Mock(), Mock()
+        first, second = self.commands[:2]
+        lower, higher = Mock(), Mock()
         args = SimpleNamespace(
-            bot="chatu", intent="unknown", explicit_command=False, confidence=0.4,
-            master_functions={"help": help_command, "who": who_command},
-            ranking=pd.Series([0.7, 0.6, 0.5], index=["unknown", "who", "help"]),
+            bot="chatu", intent=self.specialist, explicit_command=False, confidence=0.4,
+            master_functions={first: lower, second: higher},
+            ranking=pd.Series([0.7, 0.6, 0.5], index=[self.specialist, second, first]),
             end=Mock(return_value=[]),
         )
 
         self.assertEqual(self.run_action(args), [])
-        who_command.assert_called_once_with()
-        help_command.assert_not_called()
+        higher.assert_called_once_with()
+        lower.assert_not_called()
