@@ -287,6 +287,46 @@ class LifecycleTests(unittest.TestCase):
             health.return_value = False
             self.assertEqual(stack.status(), 1)
 
+    def test_daily_scrape_can_start_during_weekly_gateway_training(self):
+        (self.workspace / "process-logs").mkdir()
+        (self.workspace / "config.json").write_text(json.dumps({
+            "conda_path": str(Path(sys.executable).parents[3] / "etc/profile.d/conda.sh")
+        }))
+        plans = [self.cli("main.py", "--schedule", schedule) for schedule in ("weekly", "daily")]
+        sessions = {bot["id"]: "bot" for bot in self.bots}
+        actions = []
+
+        def run_job(command, **kwargs):
+            actions.append(command[2:4])
+            if command[2] == "chatu":
+                maintenance.run("daily")
+
+        with patch.object(stack, "managed_sessions", return_value=sessions), \
+                patch.object(maintenance.subprocess, "check_output", side_effect=plans), \
+                patch.object(maintenance.subprocess, "run", side_effect=run_job), \
+                patch.object(maintenance, "wait_for_rasa"):
+            maintenance.run("weekly")
+        self.assertEqual(actions[-2:], [["chatu", "--generate"], ["sekretariat", "--scrape"]])
+
+    def test_missing_session_times_out_as_a_failure(self):
+        with patch.object(stack, "managed_sessions", return_value={}):
+            with self.assertRaisesRegex(RuntimeError, "chatu tmux session"):
+                maintenance.wait_for_session("chatu", timeout=0)
+
+    def test_failed_scrape_stops_weekly_training(self):
+        (self.workspace / "process-logs").mkdir()
+        (self.workspace / "config.json").write_text(json.dumps({
+            "conda_path": str(Path(sys.executable).parents[3] / "etc/profile.d/conda.sh")
+        }))
+        jobs = self.cli("main.py", "--schedule", "weekly")
+        with patch.object(stack, "managed_sessions", return_value={"sekretariat": "bot"}), \
+                patch.object(maintenance.subprocess, "check_output", return_value=jobs), \
+                patch.object(maintenance.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "scrape")) as job, \
+                self.assertRaises(subprocess.CalledProcessError):
+            maintenance.run("weekly")
+        job.assert_called_once()
+        self.assertEqual(job.call_args.args[0][2:], ["sekretariat", "--scrape"])
+
     def test_weekly_waits_for_the_specialists_before_restarting_gateway(self):
         log_dir = self.workspace / "process-logs"
         log_dir.mkdir()
@@ -295,8 +335,10 @@ class LifecycleTests(unittest.TestCase):
         }))
         jobs = self.cli("main.py", "--schedule", "weekly")
         actions = []
-        sessions = {bot["id"]: "bot" for bot in self.bots}
-        with patch.object(stack, "managed_sessions", return_value=sessions), \
+        specialist = {"sekretariat": "bot"}
+        sessions = [specialist, specialist, specialist, {"chatu": "bot"}]
+        with patch.object(stack, "managed_sessions", side_effect=sessions), \
+                patch.object(maintenance.time, "sleep", side_effect=lambda _: actions.append(["wait for session"])), \
                 patch.object(maintenance.subprocess, "check_output", return_value=jobs), \
                 patch.object(maintenance.subprocess, "run", side_effect=lambda command, **_: actions.append(command[2:])), \
                 patch.object(maintenance, "wait_for_rasa", side_effect=lambda bot: actions.append(["wait", bot])):
@@ -305,6 +347,7 @@ class LifecycleTests(unittest.TestCase):
             ["sekretariat", "--scrape"],
             ["sekretariat", "--generate", "--train", "--restart"],
             ["wait", "sekretariat"],
+            ["wait for session"],
             ["chatu", "--generate", "--train", "--restart"],
             ["wait", "chatu"],
         ])

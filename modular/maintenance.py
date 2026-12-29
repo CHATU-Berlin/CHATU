@@ -2,7 +2,6 @@
 
 import argparse
 from contextlib import nullcontext
-import fcntl
 import logging
 from pathlib import Path
 import shlex
@@ -28,6 +27,18 @@ def wait_for_rasa(bot, delay=3, timeout=360):
     raise RuntimeError(f"Rasa did not become ready after the scheduled restart of {bot}")
 
 
+def wait_for_session(bot, delay=3, timeout=360):
+    if stack.managed_sessions().get(bot) == "bot":
+        return
+    logging.info("Waiting for the %s tmux session", bot)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        time.sleep(delay)
+        if stack.managed_sessions().get(bot) == "bot":
+            return
+    raise RuntimeError(f"The {bot} tmux session was unavailable for {timeout} seconds")
+
+
 def run(schedule, *, dry_run=False):
     python, env = stack.environment()
     config = stack.config_from(stack.STATE)
@@ -44,36 +55,25 @@ def run(schedule, *, dry_run=False):
             print(shlex.join([str(scraper), main, bot, *args]))
         return
 
-    with (stack.STATE / "scheduled-maintenance.lock").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            logging.info("Another scheduled maintenance job is running")
-            return
-
-        sessions = stack.managed_sessions()
-        if not all(sessions.get(bot) == "bot" for _, bot, _ in jobs):
-            logging.info("Scheduled maintenance is waiting for the modular tmux sessions")
-            return
-
-        if schedule == "weekly":
-            config = Config(stack.STATE / "config.json", stack.STATE / "config_local.json")
-            summary = training_report(stack.STATE, "Weekly model training", config)
-        else:
-            summary = nullcontext(None)
-        with summary as report:
-            if report is not None:
-                env[TRAINING_REPORT_ENV] = str(report.path)
-            for operation, bot, log_name in jobs:
-                log_path = stack.STATE / "process-logs" / log_name
-                logging.info("Starting %s for %s. Output in %s", operation, bot, log_path)
-                args = ["--scrape"] if operation == "scrape" else ["--generate", "--train", "--restart"]
-                with log_path.open("a", encoding="utf-8") as log:
-                    subprocess.run([str(scraper), main, bot, *args], env=env, cwd=stack.STATE,
-                                   stdout=log, stderr=subprocess.STDOUT, check=True)
-                if operation == "train":
-                    wait_for_rasa(bot)
-                logging.info("Finished %s for %s", operation, bot)
+    if schedule == "weekly":
+        config = Config(stack.STATE / "config.json", stack.STATE / "config_local.json")
+        summary = training_report(stack.STATE, "Weekly model training", config)
+    else:
+        summary = nullcontext(None)
+    with summary as report:
+        if report is not None:
+            env[TRAINING_REPORT_ENV] = str(report.path)
+        for operation, bot, log_name in jobs:
+            wait_for_session(bot)
+            log_path = stack.STATE / "process-logs" / log_name
+            logging.info("Starting %s for %s. Output in %s", operation, bot, log_path)
+            args = ["--scrape"] if operation == "scrape" else ["--generate", "--train", "--restart"]
+            with log_path.open("a", encoding="utf-8") as log:
+                subprocess.run([str(scraper), main, bot, *args], env=env, cwd=stack.STATE,
+                               stdout=log, stderr=subprocess.STDOUT, check=True)
+            if operation == "train":
+                wait_for_rasa(bot)
+            logging.info("Finished %s for %s", operation, bot)
 
 
 if __name__ == "__main__":

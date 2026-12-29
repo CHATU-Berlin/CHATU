@@ -74,7 +74,7 @@ def restart(bot):
     from .manager_base import load_bot_manager
     return load_bot_manager(bot).restart()
 
-def server_health_check(bot, delete_and_restart=False, manager=None):
+def server_health_check(bot, delete_and_restart=False, manager=None, *, update_status=True):
     """
     Health check on rasa and action server.
     Update ports file with health status.
@@ -132,12 +132,11 @@ def server_health_check(bot, delete_and_restart=False, manager=None):
         else:
             logging.info("Check unsuccessful, action server is offline. Changing status to offline.")
             status += 2
-            # Update local ports.csv with server status
-
-    ports = pd.read_csv(Config().get("ports_file"))
-    ports.loc[ports["bot"] == bot, "status"] = int(status)
-    ports['status'] = pd.to_numeric(ports['status'])
-    ports.to_csv(Config().get("ports_file"), index=False)
+    if update_status:
+        ports = pd.read_csv(Config().get("ports_file"))
+        ports.loc[ports["bot"] == bot, "status"] = int(status)
+        ports['status'] = pd.to_numeric(ports['status'])
+        ports.to_csv(Config().get("ports_file"), index=False)
     send_health_warning(bot, status)
 
 def warning_recipients(config=None):
